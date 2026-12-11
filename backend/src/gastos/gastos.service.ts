@@ -69,14 +69,23 @@ export class GastosService {
       orderBy: [{ seccion: "asc" }, { orden: "asc" }],
     });
 
-    // 2b. Fetch manual fund incomes for current period and prior periods
+    // 2b. Fetch manual fund incomes for current period and prior periods (summing multiple deposits)
     const currentIngresos = await this.prisma.ingresoFondo.findMany({
       where: { periodo_id: periodoId },
     });
-    const currentIngresosMap = new Map(currentIngresos.map((i) => [i.campo_fondo_id, Number(i.monto)]));
+    const currentIngresosMap = new Map<string, number>();
+    for (const i of currentIngresos) {
+      currentIngresosMap.set(
+        i.campo_fondo_id,
+        (currentIngresosMap.get(i.campo_fondo_id) || 0) + Number(i.monto ?? 0),
+      );
+    }
 
-    // Fetch ALL ingresos for manual funds - no period restriction (manual funds have historical dates)
+    // Fetch manual fund incomes up to the selected period (historical continuity)
     const allManualIngresos = await this.prisma.ingresoFondo.findMany({
+      where: {
+        OR: [{ periodo_id: { in: priorPeriodIds } }, { periodo_id: null }],
+      },
       select: { campo_fondo_id: true, monto: true, fecha: true },
       orderBy: { fecha: "desc" },
     });
@@ -84,7 +93,7 @@ export class GastosService {
     const latestFechaMap = new Map<string, string>();
     for (const i of allManualIngresos) {
       const current = accumIngresosMap.get(i.campo_fondo_id) || 0;
-      accumIngresosMap.set(i.campo_fondo_id, current + Number(i.monto));
+      accumIngresosMap.set(i.campo_fondo_id, current + Number(i.monto ?? 0));
       if (!latestFechaMap.has(i.campo_fondo_id) && i.fecha) {
         latestFechaMap.set(i.campo_fondo_id, i.fecha.toISOString().split("T")[0]);
       }
@@ -106,33 +115,70 @@ export class GastosService {
     });
     const accumGastosMap = new Map(accumGastos.map((g) => [g.campo_fondo_id, Number(g._sum.monto ?? 0)]));
 
-    // 5. Current period values from planilla
-    const currentValores = await this.prisma.valor.groupBy({
-      by: ["campo_id"],
-      where: { periodo_id: periodoId },
-      _sum: { valor_manual: true, valor_calculado: true, valor_acumulado: true },
+    // 5. Fetch active churches with their assigned table columns for exact planilla parity
+    const activeChurches = await this.prisma.iglesia.findMany({
+      where: { estado: "activa" },
+      select: {
+        id: true,
+        tabla: {
+          select: {
+            campos: { select: { campo_id: true } },
+          },
+        },
+      },
     });
-    const currentValMap = new Map(currentValores.map((v) => [v.campo_id, v]));
+    const churchAllowedFieldsMap = new Map<string, Set<string> | null>();
+    for (const ch of activeChurches) {
+      const tableCampos = ch.tabla?.campos;
+      churchAllowedFieldsMap.set(
+        ch.id,
+        Array.isArray(tableCampos) && tableCampos.length > 0
+          ? new Set(tableCampos.map((ct) => ct.campo_id))
+          : null,
+      );
+    }
 
-    // 6. All prior periods values sum from planilla
-    const priorValores = await this.prisma.valor.groupBy({
-      by: ["campo_id"],
-      where: { periodo_id: { in: priorPeriodIds } },
-      _sum: { valor_manual: true, valor_calculado: true },
-    });
-    const priorSumMap = new Map(
-      priorValores.map((v) => [
-        v.campo_id,
-        Number(v._sum.valor_manual ?? 0) + Number(v._sum.valor_calculado ?? 0),
-      ]),
-    );
+    // 6. Compute planilla fund totals per field without double-counting overrides or out-of-table values
+    const fundFieldIds = camposFondo.map((f) => f.id);
+    const activeChurchIds = activeChurches.map((c) => c.id);
+    const priorValoresRecords =
+      fundFieldIds.length > 0 && activeChurchIds.length > 0
+        ? await this.prisma.valor.findMany({
+            where: {
+              campo_id: { in: fundFieldIds },
+              iglesia_id: { in: activeChurchIds },
+              periodo_id: { in: priorPeriodIds },
+            },
+            select: {
+              iglesia_id: true,
+              campo_id: true,
+              periodo_id: true,
+              valor_manual: true,
+              valor_calculado: true,
+            },
+          })
+        : [];
+
+    const colCurrentSumMap = new Map<string, number>();
+    const priorSumMap = new Map<string, number>();
+    for (const v of priorValoresRecords) {
+      const allowedSet = churchAllowedFieldsMap.get(v.iglesia_id);
+      if (allowedSet && !allowedSet.has(v.campo_id)) continue;
+
+      const valNum = Number(v.valor_manual ?? v.valor_calculado ?? 0);
+      if (Number.isNaN(valNum)) continue;
+
+      priorSumMap.set(v.campo_id, (priorSumMap.get(v.campo_id) || 0) + valNum);
+      if (v.periodo_id === periodoId) {
+        colCurrentSumMap.set(v.campo_id, (colCurrentSumMap.get(v.campo_id) || 0) + valNum);
+      }
+    }
 
     // 7. Map each fund field to its summary
     return camposFondo.map((f) => {
-      const curVal = currentValMap.get(f.id);
-      const manualPeriodVal = currentIngresosMap.get(f.id);
-      const colPeriodVal = Number(curVal?._sum.valor_manual ?? 0) + Number(curVal?._sum.valor_calculado ?? 0);
-      const fondoPeriodo = (manualPeriodVal !== undefined ? manualPeriodVal : 0) + colPeriodVal;
+      const manualPeriodVal = currentIngresosMap.get(f.id) || 0;
+      const colPeriodVal = colCurrentSumMap.get(f.id) || 0;
+      const fondoPeriodo = manualPeriodVal + colPeriodVal;
 
       const gastosPeriodo = periodGastosMap.get(f.id) || 0;
       const saldoPeriodo = fondoPeriodo - gastosPeriodo;

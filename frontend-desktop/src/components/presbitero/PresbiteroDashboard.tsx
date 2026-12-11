@@ -51,16 +51,37 @@ export const PresbiteroDashboard: React.FC<PresbiteroDashboardProps> = ({
     let totalFondoNacional = 0;
     let iglesiasReportadas = 0;
 
+    const getCellNum = (v: any) => {
+      if (!v) return 0;
+      const isCalc = v.modo_calculo === 'calculado';
+      const isOverridden = isCalc && v.valor_manual !== null && v.valor_manual !== undefined;
+      const num = Number(isCalc ? (isOverridden ? v.valor_manual : (v.valor_calculado ?? 0)) : (v.valor_manual ?? 0));
+      return Number.isFinite(num) ? num : 0;
+    };
+
     if (gridData?.filas && Array.isArray(gridData.filas)) {
       for (const row of gridData.filas) {
-        const valores = row.valores || {};
-        const ingresoTotal = Number(valores.ingreso_total ?? valores.diezmos ?? 0) + Number(valores.ofrendas ?? 0);
-        const fNacional = Number(valores.fondo_nacional ?? 0);
+        let rowTotal = 0;
+        let fNacional = 0;
 
-        if (ingresoTotal > 0 || Object.values(valores).some((v: any) => Number(v) > 0)) {
+        if (Array.isArray(row.valores)) {
+          for (const v of row.valores) {
+            const num = getCellNum(v);
+            rowTotal += num;
+            if (v.slug === 'fondo_nacional' || v.slug === 'c_10_porciento') {
+              fNacional += num;
+            }
+          }
+        } else if (row.valores && typeof row.valores === 'object') {
+          const valores = row.valores;
+          rowTotal = Number(valores.ingreso_total ?? valores.diezmos ?? 0) + Number(valores.ofrendas ?? 0);
+          fNacional = Number(valores.fondo_nacional ?? 0);
+        }
+
+        if (rowTotal > 0) {
           iglesiasReportadas++;
         }
-        totalIngresosZona += ingresoTotal;
+        totalIngresosZona += rowTotal;
         totalFondoNacional += fNacional;
       }
     }
@@ -94,10 +115,23 @@ export const PresbiteroDashboard: React.FC<PresbiteroDashboardProps> = ({
 
     return iglesias.map((ig) => {
       const row = rowsMap.get(ig.id);
-      const valores = row?.valores || {};
-      const totalAportado = Number(valores.ingreso_total ?? (Number(valores.diezmos || 0) + Number(valores.ofrendas || 0)));
-      const hasData = totalAportado > 0 || Object.values(valores).some((v: any) => Number(v) > 0);
+      let totalAportado = 0;
+      let latestUpdatedAt = row?.actualizado_en;
 
+      if (Array.isArray(row?.valores)) {
+        for (const v of row.valores) {
+          const isCalc = v.modo_calculo === 'calculado';
+          const isOverridden = isCalc && v.valor_manual !== null && v.valor_manual !== undefined;
+          const num = Number(isCalc ? (isOverridden ? v.valor_manual : (v.valor_calculado ?? 0)) : (v.valor_manual ?? 0));
+          if (Number.isFinite(num)) totalAportado += num;
+          if (!latestUpdatedAt && v.actualizado_en) latestUpdatedAt = v.actualizado_en;
+        }
+      } else if (row?.valores && typeof row.valores === 'object') {
+        const valores = row.valores;
+        totalAportado = Number(valores.ingreso_total ?? (Number(valores.diezmos || 0) + Number(valores.ofrendas || 0)));
+      }
+
+      const hasData = totalAportado > 0;
       const status: 'al_dia' | 'pendiente' = hasData ? 'al_dia' : 'pendiente';
 
       return {
@@ -108,7 +142,7 @@ export const PresbiteroDashboard: React.FC<PresbiteroDashboardProps> = ({
         telefono: ig.telefono,
         status,
         totalAportado,
-        actualizado_en: row?.actualizado_en,
+        actualizado_en: latestUpdatedAt,
       };
     });
   }, [iglesias, gridData]);

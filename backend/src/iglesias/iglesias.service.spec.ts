@@ -70,7 +70,7 @@ describe('IglesiasService', () => {
       expect(result).toEqual(mockChurch);
       expect(mockPrismaService.iglesia.findMany).toHaveBeenCalledWith({
         where: { id: 'ig-1', estado: EstadoIglesia.activa },
-        orderBy: { nombre: 'asc' },
+        orderBy: [{ orden: 'asc' }, { nombre: 'asc' }],
       });
     });
 
@@ -82,7 +82,7 @@ describe('IglesiasService', () => {
 
       expect(result).toEqual(mockChurches);
       expect(mockPrismaService.iglesia.findMany).toHaveBeenCalledWith({
-        orderBy: { nombre: 'asc' },
+        orderBy: [{ orden: 'asc' }, { nombre: 'asc' }],
       });
     });
   });

@@ -28,6 +28,13 @@ describe('GastosService', () => {
     },
     valor: {
       groupBy: jest.fn(),
+      findMany: jest.fn(),
+    },
+    ingresoFondo: {
+      findMany: jest.fn(),
+    },
+    iglesia: {
+      findMany: jest.fn(),
     },
     $transaction: jest.fn((callback) => callback(mockPrismaService)),
   };
@@ -113,19 +120,22 @@ describe('GastosService', () => {
           orden: 1,
         },
       ]);
+      mockPrismaService.ingresoFondo.findMany.mockResolvedValue([]);
+      mockPrismaService.iglesia.findMany.mockResolvedValue([
+        { id: 'ig-1', tabla: { campos: [{ campo_id: 'f1' }] } },
+      ]);
       mockPrismaService.gasto.groupBy
         .mockResolvedValueOnce([{ campo_fondo_id: 'f1', _sum: { monto: 20000 } }]) // periodGastos
         .mockResolvedValueOnce([{ campo_fondo_id: 'f1', _sum: { monto: 20000 } }]); // accumGastos
-      mockPrismaService.valor.groupBy
-        .mockResolvedValueOnce([
-          {
-            campo_id: 'f1',
-            _sum: { valor_manual: 100000, valor_calculado: 0, valor_acumulado: 100000 },
-          },
-        ]) // currentValores
-        .mockResolvedValueOnce([
-          { campo_id: 'f1', _sum: { valor_manual: 100000, valor_calculado: 0 } },
-        ]); // priorValores
+      mockPrismaService.valor.findMany.mockResolvedValue([
+        {
+          iglesia_id: 'ig-1',
+          campo_id: 'f1',
+          periodo_id: 'p1',
+          valor_manual: 100000,
+          valor_calculado: null,
+        },
+      ]);
 
       const resumen = await service.getResumen('p1');
 
@@ -141,6 +151,55 @@ describe('GastosService', () => {
           saldo_disponible: 80000,
         }),
       );
+    });
+
+    it('no debe duplicar campos calculados sobrescritos ni sumar valores de tablas que no incluyen el fondo', async () => {
+      mockPrismaService.periodo.findUnique.mockResolvedValue({
+        id: 'p1',
+        fecha_fin: new Date(2026, 0, 31),
+      });
+      mockPrismaService.periodo.findMany.mockResolvedValue([{ id: 'p1' }]);
+      mockPrismaService.campoPlantilla.findMany.mockResolvedValue([
+        {
+          id: 'f1',
+          nombre: 'Fondo Nacional',
+          slug: 'fondo_nacional',
+          es_acumulable: true,
+          es_transito: true,
+          ente_superior_nombre: 'Nacional',
+          seccion: 'Ingresos',
+          orden: 1,
+          visible_para_tesorero: true,
+          visible_para_iglesia: true,
+        },
+      ]);
+      mockPrismaService.ingresoFondo.findMany
+        .mockResolvedValueOnce([
+          { campo_fondo_id: 'f1', monto: 5000 },
+          { campo_fondo_id: 'f1', monto: 3000 },
+        ])
+        .mockResolvedValueOnce([
+          { campo_fondo_id: 'f1', monto: 5000, fecha: new Date(2026, 0, 10) },
+          { campo_fondo_id: 'f1', monto: 3000, fecha: new Date(2026, 0, 12) },
+        ]);
+      mockPrismaService.iglesia.findMany.mockResolvedValue([
+        { id: 'ig-zona52', tabla: { campos: [{ campo_id: 'f1' }] } },
+        { id: 'ig-campos', tabla: { campos: [{ campo_id: 'other-col' }] } },
+      ]);
+      mockPrismaService.gasto.groupBy
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+      mockPrismaService.valor.findMany.mockResolvedValue([
+        // Overridden calculated field: both valor_manual and valor_calculado are 100000 -> must count ONCE (100000)
+        { iglesia_id: 'ig-zona52', campo_id: 'f1', periodo_id: 'p1', valor_manual: 100000, valor_calculado: 100000 },
+        // Background-calculated value for Campos Blancos (table doesn't have f1) -> must be ignored
+        { iglesia_id: 'ig-campos', campo_id: 'f1', periodo_id: 'p1', valor_manual: null, valor_calculado: 50000 },
+      ]);
+
+      const resumen = await service.getResumen('p1');
+
+      expect(resumen[0].fondo_periodo).toBe(108000);
+      expect(resumen[0].total_fondo).toBe(108000);
     });
   });
 

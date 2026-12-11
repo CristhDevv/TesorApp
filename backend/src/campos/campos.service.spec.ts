@@ -179,6 +179,7 @@ describe('CamposService', () => {
           accion: 'creacion',
         }),
       );
+      await new Promise((resolve) => setImmediate(resolve));
       expect(mockValoresService.recalculateAllOpenPeriods).toHaveBeenCalledWith('user-1');
     });
   });
@@ -215,6 +216,7 @@ describe('CamposService', () => {
 
       expect(result).toEqual(deletedField);
       expect(mockPrismaService.campoPlantilla.delete).toHaveBeenCalledWith({ where: { id: 'c1' } });
+      await new Promise((resolve) => setImmediate(resolve));
       expect(mockValoresService.recalculateAllOpenPeriods).toHaveBeenCalledWith('user-1');
     });
   });

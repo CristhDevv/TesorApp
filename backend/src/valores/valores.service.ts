@@ -158,6 +158,31 @@ export class ValoresService {
       if (unauthorized) {
         throw new ForbiddenException('No tiene permisos para modificar otras congregaciones.');
       }
+
+      if (userIglesiaId) {
+        const informe = await this.prisma.informePeriodo.findUnique({
+          where: { iglesia_id_periodo_id: { iglesia_id: userIglesiaId, periodo_id: periodoId } },
+        });
+        if (informe && informe.estado !== EstadoInforme.borrador) {
+          throw new ForbiddenException(
+            'El informe de este período ya fue enviado a tesorería y se encuentra bloqueado para edición.',
+          );
+        }
+
+        const campoIds = Array.from(new Set(valoresList.map((v) => v.campo_id).filter(Boolean)));
+        if (campoIds.length > 0) {
+          const blockedPerms = await this.prisma.permisoEdicion.findMany({
+            where: {
+              iglesia_id: userIglesiaId,
+              campo_id: { in: campoIds },
+              editable_por_iglesia: false,
+            },
+          });
+          if (blockedPerms.length > 0) {
+            throw new ForbiddenException('Uno o más campos están bloqueados por la tesorería.');
+          }
+        }
+      }
     }
 
     // Group incoming values by iglesia_id

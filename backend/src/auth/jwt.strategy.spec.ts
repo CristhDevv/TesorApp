@@ -3,12 +3,27 @@ import { UnauthorizedException } from '@nestjs/common';
 
 describe('JwtStrategy', () => {
   let strategy: JwtStrategy;
+  const mockPrisma = {
+    usuario: {
+      findUnique: jest.fn(),
+    },
+  };
 
   beforeEach(() => {
-    strategy = new JwtStrategy();
+    jest.clearAllMocks();
+    strategy = new JwtStrategy(mockPrisma as any);
   });
 
-  it('debe validar y mapear un payload JWT válido', async () => {
+  it('debe validar y mapear un payload JWT válido para usuario activo', async () => {
+    mockPrisma.usuario.findUnique.mockResolvedValue({
+      id: 'user-id-123',
+      correo: 'admin@tesorapp.com',
+      rol: 'tesorero',
+      iglesia_id: 'ig-123',
+      nombre_completo: 'Administrador General',
+      activo: true,
+    });
+
     const payload = {
       sub: 'user-id-123',
       correo: 'admin@tesorapp.com',
@@ -27,6 +42,17 @@ describe('JwtStrategy', () => {
       iglesia_id: 'ig-123',
       nombre: 'Administrador General',
     });
+  });
+
+  it('debe lanzar UnauthorizedException si el usuario está inactivo o no existe', async () => {
+    mockPrisma.usuario.findUnique.mockResolvedValue({
+      id: 'user-id-123',
+      activo: false,
+    });
+
+    await expect(
+      strategy.validate({ sub: 'user-id-123', correo: 'admin@tesorapp.com' }),
+    ).rejects.toThrow(UnauthorizedException);
   });
 
   it('debe lanzar UnauthorizedException si falta sub en el payload', async () => {

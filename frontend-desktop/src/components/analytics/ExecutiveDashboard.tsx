@@ -103,8 +103,13 @@ export function ExecutiveDashboard({
 
       columns.forEach((col: any) => {
         const valObj = r.valores?.find((v: any) => v.campo_id === col.id);
-        const isCalc = valObj?.modo_calculo === 'calculado';
-        const numVal = Number(isCalc ? (valObj?.valor_calculado || 0) : (valObj?.valor_manual || 0));
+        const isCalc = col.modo_calculo === 'calculado' || valObj?.modo_calculo === 'calculado';
+        const isOverridden = isCalc && valObj?.valor_manual !== null && valObj?.valor_manual !== undefined;
+        const numVal = Number(
+          isCalc
+            ? (isOverridden ? valObj?.valor_manual : (valObj?.valor_calculado || 0))
+            : (valObj?.valor_manual ?? 0)
+        ) || 0;
 
         if (!isCalc && col.tipo === 'moneda') {
           manualFieldsCount++;
@@ -134,8 +139,8 @@ export function ExecutiveDashboard({
         }
       });
 
-      const churchTotal = churchIngresos;
-      totalIngresosGeneral += churchIngresos;
+      const churchTotal = churchIngresos + churchEgresos;
+      totalIngresosGeneral += churchTotal;
       totalEgresosGeneral += churchEgresos;
       totalTransito += churchTransito;
 
@@ -208,8 +213,13 @@ export function ExecutiveDashboard({
         if (col.es_fondo) {
           rows.forEach((r: any) => {
             const valObj = r.valores?.find((v: any) => v.campo_id === col.id);
-            const isCalc = valObj?.modo_calculo === 'calculado';
-            const numVal = Number(isCalc ? (valObj?.valor_calculado || 0) : (valObj?.valor_manual || 0));
+            const isCalc = col.modo_calculo === 'calculado' || valObj?.modo_calculo === 'calculado';
+            const isOverridden = isCalc && valObj?.valor_manual !== null && valObj?.valor_manual !== undefined;
+            const numVal = Number(
+              isCalc
+                ? (isOverridden ? valObj?.valor_manual : (valObj?.valor_calculado || 0))
+                : (valObj?.valor_manual ?? 0)
+            ) || 0;
             totalRecaudoFondosPeriodo += numVal;
           });
         }

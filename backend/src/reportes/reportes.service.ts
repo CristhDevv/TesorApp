@@ -154,8 +154,7 @@ export class ReportesService {
           },
           orderBy: { nombre: 'asc' },
         });
-      }
-      if (churches.length === 0) {
+      } else {
         churches = await this.prisma.iglesia.findMany({
           where: { estado: 'activa' },
           include: {
@@ -170,7 +169,7 @@ export class ReportesService {
       }
     }
 
-    if (churches.length === 0) {
+    if (churches.length === 0 && isAllTables) {
       churches = await this.prisma.iglesia.findMany({ take: 20 });
     }
 
@@ -235,8 +234,8 @@ export class ReportesService {
     workbook.creator = 'TesorApp';
     workbook.created = new Date();
 
-    // Sheet 1: Consolidado General (for Treasurer)
-    if (userRol === 'tesorero' && churches.length > 0) {
+    // Sheet 1: Consolidado General (for Treasurer, Secretary, and Presbitero)
+    if (userRol !== 'iglesia' && churches.length > 0) {
       const summarySheet = workbook.addWorksheet('Consolidado General');
       summarySheet.views = [{ showGridLines: true }];
 

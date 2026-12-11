@@ -31,6 +31,12 @@ describe('HistorialController', () => {
     const result = await controller.getHistorial(EntidadAuditoria.iglesia, 'ig-1');
 
     expect(result).toEqual([{ id: 'h1' }]);
-    expect(service.getHistorial).toHaveBeenCalledWith(EntidadAuditoria.iglesia, 'ig-1');
+    expect(service.getHistorial).toHaveBeenCalledWith(
+      EntidadAuditoria.iglesia,
+      'ig-1',
+      undefined,
+      undefined,
+      undefined,
+    );
   });
 });
