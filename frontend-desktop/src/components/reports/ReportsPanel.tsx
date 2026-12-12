@@ -71,8 +71,22 @@ export function ReportsPanel({
   user,
 }: ReportsPanelProps) {
   // Main report type
-  const [reportType, setReportType] = useState<"planilla" | "gastos" | "fondos" | "comparativo" | "individual">("planilla");
+  const [reportType, setReportType] = useState<"planilla" | "gastos" | "fondos" | "movimientos_fondo" | "comparativo" | "individual">("planilla");
   const [downloading, setDownloading] = useState<"excel" | "pdf" | null>(null);
+
+  // Fund Movements Report State
+  const [selectedFondoMovId, setSelectedFondoMovId] = useState<string>(
+    gastosResumen.length > 0 ? gastosResumen[0].campo_fondo_id : ""
+  );
+  const [fondoMovData, setFondoMovData] = useState<{
+    campo?: any;
+    movimientos: any[];
+    total_ingresos: number;
+    total_egresos: number;
+    saldo_final: number;
+  } | null>(null);
+  const [loadingFondoMov, setLoadingFondoMov] = useState<boolean>(false);
+  const [movTipoFilter, setMovTipoFilter] = useState<"all" | "ingreso" | "egreso">("all");
 
   // Dynamic Column & Church Selection for Planilla Report
   const [selectedColumnIds, setSelectedColumnIds] = useState<string[]>([]);
@@ -178,6 +192,50 @@ export function ReportsPanel({
       fetchComparacion();
     }
   }, [reportType, selectedChurchForComp, selectedFieldForComp, periodos]);
+
+  // Auto-select first fund for movements report
+  useEffect(() => {
+    if (!selectedFondoMovId && gastosResumen.length > 0) {
+      setSelectedFondoMovId(gastosResumen[0].campo_fondo_id);
+    }
+  }, [gastosResumen, selectedFondoMovId]);
+
+  const fetchFondoMovimientos = async (fondoId: string) => {
+    if (!fondoId) return;
+    setLoadingFondoMov(true);
+    try {
+      const res = await axios.get(`${apiBase}/gastos/fondos/${fondoId}/movimientos`);
+      setFondoMovData(res.data || null);
+    } catch (err) {
+      console.error("Error cargando movimientos del fondo", err);
+      setFondoMovData(null);
+    } finally {
+      setLoadingFondoMov(false);
+    }
+  };
+
+  useEffect(() => {
+    if (reportType === "movimientos_fondo" && selectedFondoMovId) {
+      fetchFondoMovimientos(selectedFondoMovId);
+    }
+  }, [reportType, selectedFondoMovId]);
+
+  const filteredFondoMovimientos = useMemo(() => {
+    let list = fondoMovData?.movimientos || [];
+    if (movTipoFilter !== "all") {
+      list = list.filter((m: any) => m.tipo === movTipoFilter);
+    }
+    if (searchFilter.trim()) {
+      const term = searchFilter.toLowerCase();
+      list = list.filter(
+        (m: any) =>
+          (m.descripcion && m.descripcion.toLowerCase().includes(term)) ||
+          (m.periodo_nombre && m.periodo_nombre.toLowerCase().includes(term)) ||
+          (m.creado_por_nombre && m.creado_por_nombre.toLowerCase().includes(term))
+      );
+    }
+    return list;
+  }, [fondoMovData, movTipoFilter, searchFilter]);
 
   // Filtered Gastos
   const filteredGastos = useMemo(() => {
@@ -353,6 +411,40 @@ export function ReportsPanel({
           includeTotalsRow: true,
           includeMetadataHeader: true,
         });
+      } else if (reportType === "movimientos_fondo") {
+        const fondoObj = gastosResumen.find((f) => f.campo_fondo_id === selectedFondoMovId);
+        const fondoNombre = fondoObj?.campo_fondo_nombre || fondoMovData?.campo?.nombre || "Fondo";
+        const dummyCols: any[] = [
+          { id: "fecha", nombre: "Fecha", modo_calculo: "manual", tipo: "texto" },
+          { id: "tipo", nombre: "Tipo", modo_calculo: "manual", tipo: "texto" },
+          { id: "periodo", nombre: "Período", modo_calculo: "manual", tipo: "texto" },
+          { id: "registrado_por", nombre: "Registrado Por", modo_calculo: "manual", tipo: "texto" },
+          { id: "monto", nombre: "Monto", modo_calculo: "manual", tipo: "moneda" },
+          { id: "saldo", nombre: "Saldo Acumulado", modo_calculo: "manual", tipo: "moneda" },
+        ];
+        const dummyRows: any[] = filteredFondoMovimientos.map((m: any) => ({
+          iglesia_id: m.id,
+          iglesia_nombre: m.descripcion,
+          valores: [
+            { campo_id: "fecha", valor_manual: m.fecha },
+            { campo_id: "tipo", valor_manual: m.tipo === "ingreso" ? "Ingreso" : "Egreso" },
+            { campo_id: "periodo", valor_manual: m.periodo_nombre || "-" },
+            { campo_id: "registrado_por", valor_manual: m.creado_por_nombre || "-" },
+            { campo_id: "monto", valor_manual: m.tipo === "ingreso" ? Number(m.monto || 0) : -Number(m.monto || 0) },
+            { campo_id: "saldo", valor_manual: Number(m.saldo_acumulado || 0) },
+          ],
+        }));
+
+        await generateExcelReport(dummyRows, dummyCols, {
+          fileName: `Movimientos_${fondoNombre.replace(/\s+/g, "_")}.xlsx`,
+          reportTitle: `LIBRO AUXILIAR DE MOVIMIENTOS — ${fondoNombre.toUpperCase()}`,
+          periodName: "Histórico Completo",
+          tableName: fondoNombre,
+          selectedColumnIds: dummyCols.map((c) => c.id),
+          selectedChurchIds: dummyRows.map((r) => r.iglesia_id),
+          includeTotalsRow: false,
+          includeMetadataHeader: true,
+        });
       } else if (reportType === "comparativo") {
         const churchObj = iglesias.find((i) => i.id === selectedChurchForComp);
         const fieldObj = campos.find((c) => c.id === selectedFieldForComp);
@@ -495,6 +587,41 @@ export function ReportsPanel({
           includeSignatures: true,
           fileName: `Balance_Fondos_${periodName.replace(/\s+/g, "_")}.pdf`,
         });
+      } else if (reportType === "movimientos_fondo") {
+        const fondoObj = gastosResumen.find((f) => f.campo_fondo_id === selectedFondoMovId);
+        const fondoNombre = fondoObj?.campo_fondo_nombre || fondoMovData?.campo?.nombre || "Fondo";
+        const headers = ["#", "FECHA", "TIPO", "CONCEPTO / DESCRIPCIÓN", "PERÍODO", "MONTO", "SALDO ACUM."];
+        const rows = filteredFondoMovimientos.map((m: any, idx: number) => [
+          (idx + 1).toString(),
+          m.fecha,
+          m.tipo === "ingreso" ? "INGRESO" : "EGRESO",
+          m.descripcion,
+          m.periodo_nombre || "-",
+          `${m.tipo === "ingreso" ? "+" : "-"}${formatCOP(Number(m.monto || 0))}`,
+          formatCOP(Number(m.saldo_acumulado || 0)),
+        ]);
+
+        const totIng = fondoMovData?.total_ingresos || 0;
+        const totEgr = fondoMovData?.total_egresos || 0;
+        const salFin = fondoMovData?.saldo_final || 0;
+        const totalsRow = ["Σ", "RESUMEN TOTAL", "", `${filteredFondoMovimientos.length} movimientos`, "", `Ing: ${formatCOP(totIng)} | Egr: ${formatCOP(totEgr)}`, formatCOP(salFin)];
+
+        generatePDFReport({
+          title: `REPORTE DE MOVIMIENTOS — ${fondoNombre.toUpperCase()}`,
+          subtitle: `Histórico completo de ingresos, traslados y egresos  |  Emisión: ${new Date().toLocaleString("es-CO")}`,
+          metaInfo: [
+            { label: "Fondo", value: fondoNombre },
+            { label: "Total Ingresos", value: formatCOP(totIng) },
+            { label: "Total Egresos", value: formatCOP(totEgr) },
+            { label: "Saldo en Caja", value: formatCOP(salFin) },
+          ],
+          headers,
+          rows,
+          totalsRow,
+          orientation: "landscape",
+          includeSignatures: true,
+          fileName: `Movimientos_${fondoNombre.replace(/\s+/g, "_")}.pdf`,
+        });
       } else if (reportType === "individual") {
         const churchObj = currentChurchIndiv;
         const row = gridData?.filas.find((r) => r.iglesia_id === selectedChurchForIndiv);
@@ -587,6 +714,19 @@ export function ReportsPanel({
             <Coins className="w-3.5 h-3.5" />
             <span className="hidden xs:inline">Balance Fondos</span>
             <span className="xs:hidden">Fondos</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setReportType("movimientos_fondo")}
+            className={`px-2.5 sm:px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
+              reportType === "movimientos_fondo"
+                ? "bg-indigo-600 text-white shadow-2xs"
+                : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+            }`}
+          >
+            <Wallet className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Mov. Fondo</span>
           </button>
 
           <button
@@ -1161,6 +1301,156 @@ export function ReportsPanel({
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {/* ── 3B. MODULO MOVIMIENTOS POR FONDO ── */}
+        {reportType === "movimientos_fondo" && (
+          <div className="space-y-4">
+            {/* Selector de Fondo y Filtro de Tipo */}
+            <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800 shadow-2xs flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-slate-600 dark:text-slate-300">Fondo:</span>
+                  <select
+                    value={selectedFondoMovId}
+                    onChange={(e) => setSelectedFondoMovId(e.target.value)}
+                    className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-500 cursor-pointer"
+                  >
+                    {gastosResumen.map((f) => (
+                      <option key={f.campo_fondo_id} value={f.campo_fondo_id}>
+                        {f.campo_fondo_nombre}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
+                  {(["all", "ingreso", "egreso"] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setMovTipoFilter(t)}
+                      className={`px-2.5 py-1 rounded-md transition cursor-pointer ${
+                        movTipoFilter === t
+                          ? "bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs"
+                          : "text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                      }`}
+                    >
+                      {t === "all" ? "Todos" : t === "ingreso" ? "Ingresos" : "Egresos"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Buscar movimiento..."
+                  value={searchFilter}
+                  onChange={(e) => setSearchFilter(e.target.value)}
+                  className="pl-8 pr-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+            </div>
+
+            {/* KPI Summary Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="bg-white dark:bg-slate-900 rounded-xl border border-emerald-200 dark:border-emerald-800/60 p-3.5 shadow-2xs">
+                <span className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400 block">
+                  Total Ingresos del Fondo
+                </span>
+                <span className="text-lg font-black font-mono text-emerald-700 dark:text-emerald-300">
+                  {formatCOP(fondoMovData?.total_ingresos || 0)}
+                </span>
+              </div>
+              <div className="bg-white dark:bg-slate-900 rounded-xl border border-rose-200 dark:border-rose-800/60 p-3.5 shadow-2xs">
+                <span className="text-[10px] font-bold uppercase text-rose-700 dark:text-rose-400 block">
+                  Total Egresos / Gastos
+                </span>
+                <span className="text-lg font-black font-mono text-rose-700 dark:text-rose-300">
+                  -{formatCOP(fondoMovData?.total_egresos || 0)}
+                </span>
+              </div>
+              <div className="bg-white dark:bg-slate-900 rounded-xl border border-indigo-200 dark:border-indigo-800/60 p-3.5 shadow-2xs">
+                <span className="text-[10px] font-bold uppercase text-indigo-700 dark:text-indigo-400 block">
+                  Saldo Real en Caja
+                </span>
+                <span className="text-lg font-black font-mono text-indigo-700 dark:text-indigo-300">
+                  {formatCOP(fondoMovData?.saldo_final || 0)}
+                </span>
+              </div>
+            </div>
+
+            {/* Ledger Table */}
+            <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-2xs overflow-hidden">
+              {loadingFondoMov ? (
+                <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  Cargando movimientos del fondo...
+                </div>
+              ) : filteredFondoMovimientos.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No se encontraron movimientos registrados para este fondo.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-[10px] uppercase text-slate-600 dark:text-slate-300 font-extrabold">
+                        <th className="px-3 py-2.5">#</th>
+                        <th className="px-3 py-2.5">Fecha</th>
+                        <th className="px-3 py-2.5">Tipo</th>
+                        <th className="px-3 py-2.5">Concepto / Descripción</th>
+                        <th className="px-3 py-2.5">Período</th>
+                        <th className="px-3 py-2.5">Registrado Por</th>
+                        <th className="px-3 py-2.5 text-right">Monto</th>
+                        <th className="px-3 py-2.5 text-right">Saldo Acumulado</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {filteredFondoMovimientos.map((m: any, idx: number) => (
+                        <tr key={m.id || idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
+                          <td className="px-3 py-2 text-slate-400 font-mono text-[11px]">{idx + 1}</td>
+                          <td className="px-3 py-2 font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            {m.fecha}
+                          </td>
+                          <td className="px-3 py-2">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                m.tipo === "ingreso"
+                                  ? "bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300"
+                                  : "bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300"
+                              }`}
+                            >
+                              {m.tipo === "ingreso" ? "Ingreso" : "Egreso"}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 font-semibold text-slate-800 dark:text-slate-100">
+                            {m.descripcion}
+                          </td>
+                          <td className="px-3 py-2 text-slate-500 dark:text-slate-400">{m.periodo_nombre || "-"}</td>
+                          <td className="px-3 py-2 text-slate-500 dark:text-slate-400">{m.creado_por_nombre || "-"}</td>
+                          <td
+                            className={`px-3 py-2 text-right font-mono font-bold whitespace-nowrap ${
+                              m.tipo === "ingreso"
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : "text-rose-600 dark:text-rose-400"
+                            }`}
+                          >
+                            {m.tipo === "ingreso" ? "+" : "-"}
+                            {formatCOP(m.monto)}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
+                            {formatCOP(m.saldo_acumulado)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
         )}
 

@@ -599,7 +599,7 @@ export class GastosService {
     });
     if (!campo) throw new NotFoundException("Fondo no encontrado.");
 
-    const [ingresos, gastos, planillaValores, periodos] = await Promise.all([
+    const [ingresos, gastos, activeChurches, planillaValoresRaw, periodos] = await Promise.all([
       this.prisma.ingresoFondo.findMany({
         where: { campo_fondo_id: campoFondoId },
         include: {
@@ -616,10 +616,18 @@ export class GastosService {
         },
         orderBy: [{ fecha: "asc" }, { creado_en: "asc" }],
       }),
-      this.prisma.valor.groupBy({
-        by: ["periodo_id"],
+      this.prisma.iglesia.findMany({
+        where: { estado: "activa" },
+        select: {
+          id: true,
+          tabla: { select: { campos: { select: { campo_id: true } } } },
+        },
+      }),
+      this.prisma.valor.findMany({
         where: { campo_id: campoFondoId },
-        _sum: {
+        select: {
+          iglesia_id: true,
+          periodo_id: true,
           valor_manual: true,
           valor_calculado: true,
         },
@@ -630,6 +638,26 @@ export class GastosService {
     ]);
 
     const periodoMap = new Map(periodos.map((p) => [p.id, p]));
+    const activeChurchIds = new Set(activeChurches.map((c) => c.id));
+    const churchAllowedFieldsMap = new Map<string, Set<string> | null>();
+    for (const ch of activeChurches) {
+      const tc = ch.tabla?.campos;
+      churchAllowedFieldsMap.set(
+        ch.id,
+        Array.isArray(tc) && tc.length > 0 ? new Set(tc.map((x) => x.campo_id)) : null,
+      );
+    }
+
+    const planillaByPeriodo = new Map<string, number>();
+    for (const v of planillaValoresRaw) {
+      if (!activeChurchIds.has(v.iglesia_id)) continue;
+      const allowedSet = churchAllowedFieldsMap.get(v.iglesia_id);
+      if (allowedSet && !allowedSet.has(campoFondoId)) continue;
+      const num = Number(v.valor_manual ?? v.valor_calculado ?? 0);
+      if (!Number.isNaN(num)) {
+        planillaByPeriodo.set(v.periodo_id, (planillaByPeriodo.get(v.periodo_id) || 0) + num);
+      }
+    }
 
     // Format all items into unified ledger entries
     const items: Array<{
@@ -646,16 +674,15 @@ export class GastosService {
     }> = [];
 
     // 1. Planilla monthly collections
-    for (const pv of planillaValores) {
-      const montoTotal = Number(pv._sum.valor_manual ?? 0) + Number(pv._sum.valor_calculado ?? 0);
+    for (const [pId, montoTotal] of planillaByPeriodo.entries()) {
       if (montoTotal > 0) {
-        const per = periodoMap.get(pv.periodo_id);
+        const per = periodoMap.get(pId);
         const fechaStr = per?.fecha_inicio
           ? per.fecha_inicio.toISOString().split('T')[0]
           : new Date().toISOString().split('T')[0];
 
         items.push({
-          id: `planilla-${pv.periodo_id}`,
+          id: `planilla-${pId}`,
           tipo: 'ingreso',
           fecha: fechaStr,
           monto: montoTotal,
