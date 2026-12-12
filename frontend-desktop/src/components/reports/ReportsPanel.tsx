@@ -80,10 +80,12 @@ export function ReportsPanel({
   );
   const [fondoMovData, setFondoMovData] = useState<{
     campo?: any;
+    campo_fondo?: any;
     movimientos: any[];
     total_ingresos: number;
     total_egresos: number;
-    saldo_final: number;
+    saldo_actual?: number;
+    saldo_final?: number;
   } | null>(null);
   const [loadingFondoMov, setLoadingFondoMov] = useState<boolean>(false);
   const [movTipoFilter, setMovTipoFilter] = useState<"all" | "ingreso" | "egreso">("all");
@@ -413,7 +415,7 @@ export function ReportsPanel({
         });
       } else if (reportType === "movimientos_fondo") {
         const fondoObj = gastosResumen.find((f) => f.campo_fondo_id === selectedFondoMovId);
-        const fondoNombre = fondoObj?.campo_fondo_nombre || fondoMovData?.campo?.nombre || "Fondo";
+        const fondoNombre = fondoObj?.campo_fondo_nombre || fondoMovData?.campo_fondo?.nombre || fondoMovData?.campo?.nombre || "Fondo";
         const dummyCols: any[] = [
           { id: "fecha", nombre: "Fecha", modo_calculo: "manual", tipo: "texto" },
           { id: "tipo", nombre: "Tipo", modo_calculo: "manual", tipo: "texto" },
@@ -431,7 +433,7 @@ export function ReportsPanel({
             { campo_id: "periodo", valor_manual: m.periodo_nombre || "-" },
             { campo_id: "registrado_por", valor_manual: m.creado_por_nombre || "-" },
             { campo_id: "monto", valor_manual: m.tipo === "ingreso" ? Number(m.monto || 0) : -Number(m.monto || 0) },
-            { campo_id: "saldo", valor_manual: Number(m.saldo_acumulado || 0) },
+            { campo_id: "saldo", valor_manual: Number(m.saldo_resultante ?? m.saldo_acumulado ?? 0) },
           ],
         }));
 
@@ -589,7 +591,7 @@ export function ReportsPanel({
         });
       } else if (reportType === "movimientos_fondo") {
         const fondoObj = gastosResumen.find((f) => f.campo_fondo_id === selectedFondoMovId);
-        const fondoNombre = fondoObj?.campo_fondo_nombre || fondoMovData?.campo?.nombre || "Fondo";
+        const fondoNombre = fondoObj?.campo_fondo_nombre || fondoMovData?.campo_fondo?.nombre || fondoMovData?.campo?.nombre || "Fondo";
         const headers = ["#", "FECHA", "TIPO", "CONCEPTO / DESCRIPCIÓN", "PERÍODO", "MONTO", "SALDO ACUM."];
         const rows = filteredFondoMovimientos.map((m: any, idx: number) => [
           (idx + 1).toString(),
@@ -598,12 +600,12 @@ export function ReportsPanel({
           m.descripcion,
           m.periodo_nombre || "-",
           `${m.tipo === "ingreso" ? "+" : "-"}${formatCOP(Number(m.monto || 0))}`,
-          formatCOP(Number(m.saldo_acumulado || 0)),
+          formatCOP(Number(m.saldo_resultante ?? m.saldo_acumulado ?? 0)),
         ]);
 
         const totIng = fondoMovData?.total_ingresos || 0;
         const totEgr = fondoMovData?.total_egresos || 0;
-        const salFin = fondoMovData?.saldo_final || 0;
+        const salFin = fondoMovData?.saldo_actual ?? fondoMovData?.saldo_final ?? (totIng - totEgr);
         const totalsRow = ["Σ", "RESUMEN TOTAL", "", `${filteredFondoMovimientos.length} movimientos`, "", `Ing: ${formatCOP(totIng)} | Egr: ${formatCOP(totEgr)}`, formatCOP(salFin)];
 
         generatePDFReport({
@@ -1378,7 +1380,7 @@ export function ReportsPanel({
                   Saldo Real en Caja
                 </span>
                 <span className="text-lg font-black font-mono text-indigo-700 dark:text-indigo-300">
-                  {formatCOP(fondoMovData?.saldo_final || 0)}
+                  {formatCOP(fondoMovData?.saldo_actual ?? fondoMovData?.saldo_final ?? ((fondoMovData?.total_ingresos || 0) - (fondoMovData?.total_egresos || 0)))}
                 </span>
               </div>
             </div>
@@ -1442,7 +1444,7 @@ export function ReportsPanel({
                             {formatCOP(m.monto)}
                           </td>
                           <td className="px-3 py-2 text-right font-mono font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
-                            {formatCOP(m.saldo_acumulado)}
+                            {formatCOP(m.saldo_resultante ?? m.saldo_acumulado ?? 0)}
                           </td>
                         </tr>
                       ))}
