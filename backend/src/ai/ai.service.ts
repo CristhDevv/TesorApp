@@ -183,7 +183,7 @@ export class AiService {
       for (const t of allTables) {
         let tableData: any = null;
         try {
-          tableData = await this.valoresService.findTableValues(t.id, p.id, 'tesorero', undefined, true);
+          tableData = await this.valoresService.findTableValues(t.id, p.id, 'tesorero', undefined, false);
         } catch {
           tableData = { columnas: [], filas: [] };
         }
@@ -302,51 +302,259 @@ export class AiService {
       });
     }
 
-    // 4. Check for Specific Inquiries in the query
-    // A. Specific Fund Inquiry across the period range
+    // 4. Fetch exact fund summary from GastosService and prepare shared period slices
+    const targetPeriodIds = new Set(targetPeriods.map((p) => p.id));
+    const periodGastos = allGastos.filter((g) => targetPeriodIds.has(g.periodo_id));
+    const totalGastosMonto = periodGastos.reduce((sum, g) => sum + Number(g.monto || 0), 0);
+
+    const periodIngresosFondos = allIngresosFondos.filter((ing) => !ing.periodo_id || targetPeriodIds.has(ing.periodo_id));
+    const totalIngresosFondosMonto = periodIngresosFondos.reduce((sum, ing) => sum + Number(ing.monto || 0), 0);
+
+    let fondosResumen: any[] = [];
+    try {
+      const resumenTargetPeriodId =
+        targetPeriods.length === 1 ? targetPeriods[0].id : 'all';
+      fondosResumen = (await this.gastosService.getResumen(resumenTargetPeriodId)) || [];
+    } catch {
+      fondosResumen = [];
+    }
+
+    const totalFondosRecaudo = fondosResumen.reduce(
+      (sum, f) => sum + Number((targetPeriods.length === 1 ? f.fondo_periodo : f.total_fondo) || 0),
+      0,
+    );
+    const totalFondosGastos = fondosResumen.reduce(
+      (sum, f) => sum + Number((targetPeriods.length === 1 ? f.gastos_periodo : f.total_gastos) || 0),
+      0,
+    );
+    const totalFondosCaja = fondosResumen.reduce(
+      (sum, f) => sum + Number(f.saldo_disponible || 0),
+      0,
+    );
+
     const globalColsList = Object.values(globalColumnTotals);
-    const matchedFund = globalColsList.find((col) => {
-      const colNorm = normalizeText(col.name);
-      const slugNorm = normalizeText(col.slug);
-      if (qNorm.includes(colNorm) || (slugNorm && qNorm.includes(slugNorm))) return true;
+    const allChurchesList = Object.values(globalChurchTotals);
+
+    const isGenericFundsQuery = /\b(todos los fondos|cada fondo|fondos|caja real|saldo en caja)\b/.test(qNorm);
+    const isExpensesIntent = /\b(gasto|gastos|egreso|egresos|salida|salidas|prestamo|pago|pagos)\b/.test(qNorm);
+
+    const matchByKeywords = (name: string, slug = '') => {
+      const colNorm = normalizeText(name);
+      const slugNorm = normalizeText(slug);
+      if (colNorm && qNorm.includes(colNorm)) return true;
+      if (slugNorm && slugNorm.length > 2 && qNorm.includes(slugNorm)) return true;
       if ((qNorm.includes('muser') || qNorm.includes('mision')) && (colNorm.includes('mision') || colNorm.includes('muser'))) return true;
       if ((qNorm.includes('arriendo') || qNorm.includes('misionero de zona')) && (colNorm.includes('arriendo') || colNorm.includes('misionero'))) return true;
       if (qNorm.includes('templo') && colNorm.includes('templo')) return true;
       if (qNorm.includes('regional') && colNorm.includes('regional')) return true;
       if (qNorm.includes('nacional') && (colNorm.includes('nacional') || colNorm.includes('10%') || colNorm.includes('10 porciento'))) return true;
+      if (qNorm.includes('anos anteriores') && colNorm.includes('anos anteriores')) return true;
+      if (qNorm.includes('sonido') && colNorm.includes('sonido')) return true;
+      if (qNorm.includes('obra social') && colNorm.includes('obra social')) return true;
+      if (qNorm.includes('ministerio') && colNorm.includes('ministerio')) return true;
+      if (qNorm.includes('altamira') && colNorm.includes('altamira')) return true;
+      if (qNorm.includes('3%') && colNorm.includes('3%')) return true;
       if (qNorm.includes('diezmo') && colNorm.includes('diezmo')) return true;
       if (qNorm.includes('emolumento') && colNorm.includes('emolumento')) return true;
       return false;
-    });
+    };
 
-    if (matchedFund && (qNorm.includes('cuanto') || qNorm.includes('total') || qNorm.includes('fondo') || qNorm.includes('rubro'))) {
+    const matchedResumenFund = !isGenericFundsQuery
+      ? fondosResumen.find((f) => matchByKeywords(f.campo_fondo_nombre, f.campo_fondo_slug))
+      : undefined;
+    const matchedPlanillaCol = !isGenericFundsQuery
+      ? globalColsList.find((col) => matchByKeywords(col.name, col.slug))
+      : undefined;
+
+    // 4A. Specific Fund / Column Inquiry (handles both Planilla columns and manual funds)
+    if ((matchedResumenFund || matchedPlanillaCol) && !isExpensesIntent) {
+      const targetName = matchedResumenFund?.campo_fondo_nombre || matchedPlanillaCol!.name;
+      const targetId = matchedResumenFund?.campo_fondo_id;
+      const targetSlug = matchedResumenFund?.campo_fondo_slug || matchedPlanillaCol?.slug;
+
+      if (matchedResumenFund) {
+        const recaudoVal = targetPeriods.length === 1 ? matchedResumenFund.fondo_periodo : matchedResumenFund.total_fondo;
+        const gastosVal = targetPeriods.length === 1 ? matchedResumenFund.gastos_periodo : matchedResumenFund.total_gastos;
+        const saldoVal = matchedResumenFund.saldo_disponible;
+
+        const monthlyFundEvolution = monthlySummaries.map((m) => {
+          const found = Object.values(m.columnTotals).find(
+            (c) => normalizeText(c.name) === normalizeText(targetName) || (targetSlug && c.slug === targetSlug),
+          );
+          return { month: m.periodName, total: found?.total || 0 };
+        });
+        const hasPlanillaSeries = monthlyFundEvolution.some((mf) => mf.total > 0);
+
+        const fundGastos = periodGastos.filter((g) => g.campo_fondo_id === targetId);
+        const fundIngresos = periodIngresosFondos.filter((i) => i.campo_fondo_id === targetId);
+
+        let detailSection = '';
+        if (hasPlanillaSeries) {
+          detailSection =
+            `\n\n### Evolución Mensual en Planilla\n\n` +
+            `| Período | Aporte del Mes | Participación |\n` +
+            `|:---|:---|:---|\n` +
+            monthlyFundEvolution
+              .map((mf) => `| ${mf.month} | ${formatCOP(mf.total)} | ${recaudoVal > 0 ? ((mf.total / recaudoVal) * 100).toFixed(1) : '0'}% |`)
+              .join('\n');
+        } else if (fundIngresos.length > 0 || fundGastos.length > 0) {
+          const movRows = [
+            ...fundIngresos.map((i) => `| ${new Date(i.fecha).toISOString().slice(0, 10)} | Ingreso | ${i.descripcion || 'Aporte manual'} | +${formatCOP(Number(i.monto || 0))} |`),
+            ...fundGastos.map((g) => `| ${new Date(g.fecha).toISOString().slice(0, 10)} | Gasto | ${g.descripcion} | -${formatCOP(Number(g.monto || 0))} |`),
+          ];
+          detailSection =
+            `\n\n### Movimientos del Fondo\n\n` +
+            `| Fecha | Tipo | Descripción | Monto |\n` +
+            `|:---|:---|:---|:---|\n` +
+            movRows.join('\n');
+        }
+
+        return {
+          text:
+            `## INFORME OFICIAL — ${targetName.toUpperCase()}\n\n` +
+            `**Período:** ${periodRangeTitle}\n\n` +
+            `| Concepto | Valor |\n` +
+            `|:---|:---|\n` +
+            `| Recaudo (${targetPeriods.length === 1 ? 'Período' : 'Acumulado'}) | ${formatCOP(recaudoVal)} |\n` +
+            `| Gastos Ejecutados | ${formatCOP(gastosVal)} |\n` +
+            `| **Saldo Real en Caja** | **${formatCOP(saldoVal)}** |` +
+            detailSection +
+            `\n\n[Imprimir / Guardar PDF](#action:print) | [Ver Fondos y Gastos](#tab:gastos)`,
+          modelUsed: 'TesorApp Engine (Fondos & Consolidado)',
+        };
+      }
+
+      const col = matchedPlanillaCol!;
       const monthlyFundEvolution = monthlySummaries.map((m) => {
         const found = Object.values(m.columnTotals).find(
-          (c) => normalizeText(c.name) === normalizeText(matchedFund.name) || (c.slug && c.slug === matchedFund.slug)
+          (c) => normalizeText(c.name) === normalizeText(col.name) || (c.slug && c.slug === col.slug),
         );
-        return {
-          month: m.periodName,
-          total: found?.total || 0,
-        };
+        return { month: m.periodName, total: found?.total || 0 };
       });
 
       return {
-        text: `## INFORME OFICIAL — ${matchedFund.name.toUpperCase()}\n\n` +
+        text:
+          `## INFORME OFICIAL — ${col.name.toUpperCase()}\n\n` +
           `**Período:** ${periodRangeTitle} (${targetPeriods.length} ${targetPeriods.length === 1 ? 'mes' : 'meses'})\n` +
-          `**Alcance:** Todas las Tablas (${allTables.map((t) => t.nombre).join(' + ')})\n` +
-          `**Total Acumulado en este Concepto:** ${formatCOP(matchedFund.total)}\n\n` +
-          `### 1. Evolución Mes a Mes — ${matchedFund.name}\n\n` +
+          `**Total Acumulado en este Concepto:** ${formatCOP(col.total)}\n\n` +
+          `### Evolución Mes a Mes — ${col.name}\n\n` +
           `| Período | Aporte del Mes | Participación |\n` +
           `|:---|:---|:---|\n` +
-          monthlyFundEvolution.map((mf) => `| ${mf.month} | ${formatCOP(mf.total)} | ${matchedFund.total > 0 ? ((mf.total / matchedFund.total) * 100).toFixed(1) : '0'}% |`).join('\n') +
-          `\n| **TOTAL ACUMULADO** | **${formatCOP(matchedFund.total)}** | **100%** |\n\n` +
-          `[Imprimir / Guardar este Informe en PDF](#action:print) | [Ver Planilla Contable](#tab:sheet) | [Ver Fondos y Gastos](#tab:gastos)`,
+          monthlyFundEvolution
+            .map((mf) => `| ${mf.month} | ${formatCOP(mf.total)} | ${col.total > 0 ? ((mf.total / col.total) * 100).toFixed(1) : '0'}% |`)
+            .join('\n') +
+          `\n| **TOTAL ACUMULADO** | **${formatCOP(col.total)}** | **100%** |\n\n` +
+          `[Imprimir / Guardar PDF](#action:print) | [Ver Planilla Contable](#tab:sheet)`,
         modelUsed: 'TesorApp Engine (Consolidado Multi-Tabla)',
       };
     }
 
-    // B. Specific Church Inquiry across the period range
-    const allChurchesList = Object.values(globalChurchTotals);
+    // 4B. Expenses / Gastos Inquiry
+    if (isExpensesIntent) {
+      const filteredGastos = matchedResumenFund
+        ? periodGastos.filter((g) => g.campo_fondo_id === matchedResumenFund.campo_fondo_id)
+        : periodGastos;
+      const filteredTotal = filteredGastos.reduce((s, g) => s + Number(g.monto || 0), 0);
+      const rowsMd =
+        filteredGastos.length > 0
+          ? filteredGastos
+              .slice(-20)
+              .reverse()
+              .map(
+                (g) =>
+                  `| ${new Date(g.fecha).toISOString().slice(0, 10)} | ${g.descripcion} | ${g.campo_fondo?.nombre || 'Fondo'} | ${g.periodo?.nombre || '-'} | ${formatCOP(Number(g.monto || 0))} |`,
+              )
+              .join('\n')
+          : `| — | No hay gastos registrados en este alcance | — | — | $0 |`;
+
+      return {
+        text:
+          `## RELACIÓN DE GASTOS DE TESORERÍA\n\n` +
+          `**Período:** ${periodRangeTitle}${matchedResumenFund ? ` | **Fondo:** ${matchedResumenFund.campo_fondo_nombre}` : ''}\n` +
+          `**Total Gastos:** **${formatCOP(filteredTotal)}** (${filteredGastos.length} registros)\n\n` +
+          `| Fecha | Concepto | Fondo | Período | Monto |\n` +
+          `|:---|:---|:---|:---|:---|\n` +
+          rowsMd +
+          `\n| **TOTAL** | | | **${filteredGastos.length} reg.** | **${formatCOP(filteredTotal)}** |\n\n` +
+          `[Imprimir / Guardar PDF](#action:print) | [Ver Fondos y Gastos](#tab:gastos)`,
+        modelUsed: 'TesorApp Engine (Gastos)',
+      };
+    }
+
+    // 4C. Real Cash / Funds Balance Inquiry
+    if (/\b(caja|saldo|disponible|fondos)\b/.test(qNorm)) {
+      const fundRowsMd =
+        fondosResumen.length > 0
+          ? fondosResumen
+              .map((f) => {
+                const rec = targetPeriods.length === 1 ? f.fondo_periodo : f.total_fondo;
+                const gas = targetPeriods.length === 1 ? f.gastos_periodo : f.total_gastos;
+                return `| ${f.campo_fondo_nombre} | ${formatCOP(rec)} | ${formatCOP(gas)} | **${formatCOP(f.saldo_disponible)}** |`;
+              })
+              .join('\n')
+          : `| — | $0 | $0 | $0 |`;
+
+      return {
+        text:
+          `## ESTADO DE CAJA REAL Y FONDOS DE TESORERÍA\n\n` +
+          `**Período de Referencia:** ${periodRangeTitle}\n` +
+          `**Saldo Real en Caja (Disponible):** **${formatCOP(totalFondosCaja)}**\n\n` +
+          `| Fondo | Recaudo | Gastos | Saldo en Caja |\n` +
+          `|:---|:---|:---|:---|\n` +
+          fundRowsMd +
+          `\n| **TOTAL REAL EN CAJA** | **${formatCOP(totalFondosRecaudo)}** | **${formatCOP(totalFondosGastos)}** | **${formatCOP(totalFondosCaja)}** |\n\n` +
+          `[Imprimir / Guardar PDF](#action:print) | [Ver Fondos y Gastos](#tab:gastos)`,
+        modelUsed: 'TesorApp Engine (Caja Real)',
+      };
+    }
+
+    // 4D. Pending / Missing Churches Inquiry
+    if (/\b(pendiente|pendientes|falta|faltan|sin reportar|no han reportado|incumpl|cumplimiento)\b/.test(qNorm)) {
+      const latestMonth = monthlySummaries[monthlySummaries.length - 1];
+      const latestRows = Object.values(latestMonth?.churchTotals || {});
+      const pending = latestRows.filter((c) => !c.hasValues);
+      const reported = latestRows.length - pending.length;
+
+      const tableRows =
+        pending.length > 0
+          ? pending
+              .map((c, idx) => `| ${idx + 1} | ${c.name} | Pendiente |`)
+              .join('\n')
+          : `| — | Todas las congregaciones tienen registros | Al día |`;
+
+      return {
+        text:
+          `## CUMPLIMIENTO DE CONGREGACIONES — ${latestMonth?.periodName.toUpperCase()}\n\n` +
+          `**Al día:** ${reported} de ${latestRows.length} sedes | **Pendientes:** ${pending.length}\n\n` +
+          `| # | Congregación | Estado |\n` +
+          `|:---|:---|:---|\n` +
+          tableRows +
+          `\n\n[Ver Planilla Contable](#tab:sheet)`,
+        modelUsed: 'TesorApp Engine (Cumplimiento)',
+      };
+    }
+
+    // 4E. Top / Ranking Churches Inquiry
+    if (/\b(top|mayor|mayores|mas aporta|ranking)\b/.test(qNorm)) {
+      const top10 = [...allChurchesList].sort((a, b) => b.total - a.total).slice(0, 10);
+      return {
+        text:
+          `## TOP 10 CONGREGACIONES APORTANTES\n\n` +
+          `**Período:** ${periodRangeTitle}\n\n` +
+          `| # | Congregación | Tabla | Total Aportado | % |\n` +
+          `|:---|:---|:---|:---|:---|\n` +
+          top10
+            .map((c, idx) => {
+              const pct = grandTotalRecaudo > 0 ? ((c.total / grandTotalRecaudo) * 100).toFixed(1) : '0';
+              return `| ${idx + 1} | ${c.name} | ${c.tableName} | ${formatCOP(c.total)} | ${pct}% |`;
+            })
+            .join('\n') +
+          `\n\n[Imprimir / Guardar PDF](#action:print) | [Ver Planilla Contable](#tab:sheet)`,
+        modelUsed: 'TesorApp Engine (Ranking)',
+      };
+    }
+
+    // 4F. Specific Church Inquiry across the period range
     const matchedChurch = allChurchesList.find((c) => {
       const cNorm = normalizeText(c.name);
       return qNorm.includes(cNorm) || cNorm.split(' ').some((part) => part.length > 3 && qNorm.includes(part));
@@ -399,20 +607,12 @@ export class AiService {
       .filter((c) => c.total > 0 && c.slug !== 'total_ingresos' && c.slug !== 'ingreso_total')
       .sort((a, b) => b.total - a.total);
 
-    // Sum of expenses and direct incomes in target periods
-    const targetPeriodIds = new Set(targetPeriods.map((p) => p.id));
-    const periodGastos = allGastos.filter((g) => targetPeriodIds.has(g.periodo_id));
-    const totalGastosMonto = periodGastos.reduce((sum, g) => sum + Number(g.monto || 0), 0);
-
-    const periodIngresosFondos = allIngresosFondos.filter((ing) => !ing.periodo_id || targetPeriodIds.has(ing.periodo_id));
-    const totalIngresosFondosMonto = periodIngresosFondos.reduce((sum, ing) => sum + Number(ing.monto || 0), 0);
-
     const fullReportText =
       `## INFORME OFICIAL Y CONSOLIDADO DE TESORERÍA\n\n` +
       `**Período de Análisis:** ${periodRangeTitle} (${targetPeriods.length} ${targetPeriods.length === 1 ? 'mes' : 'meses auditados'})\n` +
       `**Planillas Incluidas:** ${tableNamesList.join(' y ')} — 100% de la Zona\n` +
-      `**Recaudo Total Consolidado:** ${formatCOP(grandTotalRecaudo)}\n` +
-      `**Promedio Mensual:** ${formatCOP(targetPeriods.length > 0 ? grandTotalRecaudo / targetPeriods.length : 0)}\n\n` +
+      `**Recaudo Total Consolidado (Planillas):** ${formatCOP(grandTotalRecaudo)}\n` +
+      `**Saldo Real en Caja (Fondos Propios):** ${formatCOP(totalFondosCaja)}\n\n` +
       `### 1. Evolución Mensual del Recaudo por Planillas\n\n` +
       `| Período | ${tableHeaders} | Total Consolidado | Cumplimiento |\n` +
       `|:---| ${tableSeparators} |:---|:---|\n` +
@@ -424,30 +624,33 @@ export class AiService {
           const tot = globalTableTotals[t.id]?.total || 0;
           const share = grandTotalRecaudo > 0 ? ((tot / grandTotalRecaudo) * 100).toFixed(1) : '0';
           const churchCount = globalTableTotals[t.id]?.churchCount || 0;
-          return `**Tabla ${t.nombre}** (${churchCount} congregaciones): ${formatCOP(tot)} — ${share}% del recaudo total`;
+          return `- **Tabla ${t.nombre}** (${churchCount} congregaciones): ${formatCOP(tot)} — ${share}% del recaudo total`;
         })
         .join('\n') +
-      `\n\n### 3. Consolidado Acumulado por Conceptos y Fondos\n\n` +
+      `\n\n### 3. Consolidado Acumulado por Conceptos de Planilla\n\n` +
+      `| Concepto | Total Acumulado | % |\n` +
+      `|:---|:---|:---|\n` +
       topFunds
         .map((f) => {
-          const share = grandTotalRecaudo > 0 ? `(${((f.total / grandTotalRecaudo) * 100).toFixed(1)}%)` : '';
-          return `${f.name}: ${formatCOP(f.total)} ${share}`;
+          const share = grandTotalRecaudo > 0 ? `${((f.total / grandTotalRecaudo) * 100).toFixed(1)}%` : '0%';
+          return `| ${f.name} | ${formatCOP(f.total)} | ${share} |`;
         })
         .join('\n') +
-      `\n\n### 4. Movimientos y Ejecucion de Fondos de Tesoreria\n\n` +
-      `Recaudo Total por Planilla: ${formatCOP(grandTotalRecaudo)}\n` +
-      `Ingresos y Aportes Directos a Fondos: ${formatCOP(totalIngresosFondosMonto)}\n` +
-      `Egresos y Gastos Ejecutados: ${formatCOP(totalGastosMonto)} (${periodGastos.length} gastos registrados)\n` +
-      `**Saldo Neto en Caja de Fondos: ${formatCOP(grandTotalRecaudo + totalIngresosFondosMonto - totalGastosMonto)}**\n\n` +
+      `\n\n### 4. Caja Real de Fondos de Tesorería\n\n` +
+      `| Concepto | Valor |\n` +
+      `|:---|:---|\n` +
+      `| Recaudo Total de Fondos | ${formatCOP(totalFondosRecaudo)} |\n` +
+      `| Gastos Ejecutados | ${formatCOP(totalFondosGastos)} |\n` +
+      `| **Saldo Real en Caja (Disponible)** | **${formatCOP(totalFondosCaja)}** |\n\n` +
       `### 5. Principales Congregaciones Aportantes — ${periodRangeTitle}\n\n` +
       topChurchesGlobal
         .map((c, idx) => {
           const share = grandTotalRecaudo > 0 ? `${((c.total / grandTotalRecaudo) * 100).toFixed(1)}%` : '';
-          return `${idx + 1}. ${c.name} (${c.tableName}): ${formatCOP(c.total)} — ${share} | ${c.monthsActive}/${targetPeriods.length} meses al dia`;
+          return `${idx + 1}. **${c.name}** (${c.tableName}): ${formatCOP(c.total)} — ${share} | ${c.monthsActive}/${targetPeriods.length} meses al día`;
         })
         .join('\n') +
       `\n\n---\n` +
-      `Certificacion emitida con base en los registros contables oficiales del sistema TesorApp para las planillas ${tableNamesList.join(', ')}.\n\n` +
+      `Certificación emitida con base en los registros contables oficiales del sistema TesorApp para las planillas ${tableNamesList.join(', ')}.\n\n` +
       `[Imprimir / Guardar este Informe en PDF](#action:print) | [Ver Planilla Contable](#tab:sheet) | [Ver Fondos y Gastos](#tab:gastos)`;
 
     return {

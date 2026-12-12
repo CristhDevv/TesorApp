@@ -540,71 +540,156 @@ ${fundsList.length > 0 ? `• **Fondos Registrados:** ${fundsList.slice(0, 3).ma
   };
 
   /**
-   * Parses full message block structures (Headers, Lists, Quotes)
+   * Parses full message block structures (Tables, HR, Headers, Lists, Quotes)
    */
   const renderMessageContent = (rawText: string) => {
     const lines = rawText.split('\n');
+    const elements: React.ReactNode[] = [];
+    let i = 0;
 
-    return (
-      <div className="space-y-1.5 text-xs leading-relaxed text-slate-800 dark:text-slate-200">
-        {lines.map((line, lineIdx) => {
-          const trimmed = line.trim();
+    while (i < lines.length) {
+      const line = lines[i];
+      const trimmed = line.trim();
 
-          // Empty line
-          if (!trimmed) {
-            return <div key={lineIdx} className="h-1.5" />;
-          }
+      if (!trimmed) {
+        elements.push(<div key={`sp-${i}`} className="h-1.5" />);
+        i++;
+        continue;
+      }
 
-          // Headers: ### Title or ## Title
-          if (trimmed.startsWith('###') || trimmed.startsWith('##')) {
-            const cleanTitle = trimmed.replace(/^#+\s*/, '');
-            return (
-              <h4 key={lineIdx} className="font-bold text-sm text-slate-900 dark:text-white pt-1.5 pb-0.5">
-                {renderInlineFormattedText(cleanTitle, rawText)}
-              </h4>
-            );
-          }
+      // Markdown table block
+      if (trimmed.startsWith('|')) {
+        const tableLines: string[] = [];
+        while (i < lines.length && lines[i].trim().startsWith('|')) {
+          tableLines.push(lines[i].trim());
+          i++;
+        }
 
-          // Blockquote: > Quote
-          if (trimmed.startsWith('>')) {
-            const cleanQuote = trimmed.replace(/^>\s*/, '');
-            return (
-              <div
-                key={lineIdx}
-                className="p-2 my-1 border-l-2 border-indigo-400 dark:border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/40 rounded-r-lg text-slate-700 dark:text-slate-300 italic"
-              >
-                {renderInlineFormattedText(cleanQuote, rawText)}
-              </div>
-            );
-          }
+        const parseCells = (rowStr: string) =>
+          rowStr
+            .replace(/^\|/, '')
+            .replace(/\|$/, '')
+            .split('|')
+            .map((c) => c.trim());
 
-          // Numbered list: 1. Item
-          const numMatch = trimmed.match(/^(\d+)\.\s+(.*)$/);
-          if (numMatch) {
-            return (
-              <div key={lineIdx} className="flex items-start gap-1.5 pl-1 my-0.5">
-                <span className="font-bold text-indigo-600 dark:text-indigo-400 shrink-0">{numMatch[1]}.</span>
-                <div className="flex-1">{renderInlineFormattedText(numMatch[2], rawText)}</div>
-              </div>
-            );
-          }
+        const headers = parseCells(tableLines[0] || '');
+        const hasSeparator = tableLines.length > 1 && /^\|?[\s:-]+(?:\|[\s:-]+)*\|?$/.test(tableLines[1]);
+        const dataLines = hasSeparator ? tableLines.slice(2) : tableLines.slice(1);
+        const rowsData = dataLines.map(parseCells);
 
-          // Bullet list: • Item or - Item
-          if (trimmed.startsWith('•') || trimmed.startsWith('-')) {
-            const cleanBullet = trimmed.replace(/^[•-]\s*/, '');
-            return (
-              <div key={lineIdx} className="flex items-start gap-1.5 pl-1 my-0.5">
-                <span className="text-indigo-500 dark:text-indigo-400 font-bold shrink-0">•</span>
-                <div className="flex-1">{renderInlineFormattedText(cleanBullet, rawText)}</div>
-              </div>
-            );
-          }
+        elements.push(
+          <div
+            key={`tbl-${i}`}
+            className="overflow-x-auto my-2 rounded-lg border border-slate-200 dark:border-slate-700"
+          >
+            <table className="w-full text-[11px] border-collapse">
+              <thead>
+                <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">
+                  {headers.map((h, hi) => (
+                    <th
+                      key={hi}
+                      className="px-2.5 py-1.5 text-left font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap"
+                    >
+                      {renderInlineFormattedText(h, rawText)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {rowsData.map((cells, ri) => {
+                  const isTotal = Boolean(cells[0] && /total|acumulado|saldo/i.test(cells[0]));
+                  return (
+                    <tr
+                      key={ri}
+                      className={
+                        isTotal
+                          ? 'bg-indigo-50/70 dark:bg-indigo-950/50 font-bold text-slate-900 dark:text-white'
+                          : ri % 2 === 1
+                          ? 'bg-slate-50/60 dark:bg-slate-900/40'
+                          : ''
+                      }
+                    >
+                      {cells.map((cell, ci) => (
+                        <td key={ci} className="px-2.5 py-1.5 text-slate-700 dark:text-slate-300">
+                          {renderInlineFormattedText(cell, rawText)}
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        );
+        continue;
+      }
 
-          // Regular paragraph line
-          return <div key={lineIdx}>{renderInlineFormattedText(line, rawText)}</div>;
-        })}
-      </div>
-    );
+      // Horizontal rule: ---
+      if (/^-{3,}$/.test(trimmed)) {
+        elements.push(<hr key={`hr-${i}`} className="my-2 border-slate-200 dark:border-slate-700" />);
+        i++;
+        continue;
+      }
+
+      // Headers: ### Title, ## Title, # Title
+      if (/^#{1,3}\s+/.test(trimmed)) {
+        const cleanTitle = trimmed.replace(/^#+\s*/, '');
+        elements.push(
+          <h4 key={`h-${i}`} className="font-bold text-sm text-slate-900 dark:text-white pt-1.5 pb-0.5">
+            {renderInlineFormattedText(cleanTitle, rawText)}
+          </h4>
+        );
+        i++;
+        continue;
+      }
+
+      // Blockquote: > Quote
+      if (trimmed.startsWith('>')) {
+        const cleanQuote = trimmed.replace(/^>\s*/, '');
+        elements.push(
+          <div
+            key={`q-${i}`}
+            className="p-2 my-1 border-l-2 border-indigo-400 dark:border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/40 rounded-r-lg text-slate-700 dark:text-slate-300 italic"
+          >
+            {renderInlineFormattedText(cleanQuote, rawText)}
+          </div>
+        );
+        i++;
+        continue;
+      }
+
+      // Numbered list: 1. Item
+      const numMatch = trimmed.match(/^(\d+)\.\s+(.*)$/);
+      if (numMatch) {
+        elements.push(
+          <div key={`nl-${i}`} className="flex items-start gap-1.5 pl-1 my-0.5">
+            <span className="font-bold text-indigo-600 dark:text-indigo-400 shrink-0">{numMatch[1]}.</span>
+            <div className="flex-1">{renderInlineFormattedText(numMatch[2], rawText)}</div>
+          </div>
+        );
+        i++;
+        continue;
+      }
+
+      // Bullet list: • Item or - Item
+      if (trimmed.startsWith('•') || /^-\s+/.test(trimmed)) {
+        const cleanBullet = trimmed.replace(/^[•-]\s*/, '');
+        elements.push(
+          <div key={`bl-${i}`} className="flex items-start gap-1.5 pl-1 my-0.5">
+            <span className="text-indigo-500 dark:text-indigo-400 font-bold shrink-0">•</span>
+            <div className="flex-1">{renderInlineFormattedText(cleanBullet, rawText)}</div>
+          </div>
+        );
+        i++;
+        continue;
+      }
+
+      // Regular paragraph line
+      elements.push(<div key={`p-${i}`}>{renderInlineFormattedText(line, rawText)}</div>);
+      i++;
+    }
+
+    return <div className="space-y-1.5 text-xs leading-relaxed text-slate-800 dark:text-slate-200">{elements}</div>;
   };
 
   if (!isOpen) return null;
