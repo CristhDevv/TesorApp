@@ -163,35 +163,35 @@ export function generatePDFReport(options: PDFReportOptions): void {
     doc.setFontSize(8.5);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(30, 41, 59);
-    doc.text('TESORERÍA / ADMINISTRACIÓN', 40 + (colWidth - 20) / 2, sigY + 12, { align: 'center' });
+    doc.text('TESORERO', 40 + (colWidth - 20) / 2, sigY + 12, { align: 'center' });
     doc.setFontSize(7.5);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(100, 116, 139);
-    doc.text('Firma y Sello Responsable', 40 + (colWidth - 20) / 2, sigY + 22, { align: 'center' });
+    doc.text('Firma', 40 + (colWidth - 20) / 2, sigY + 22, { align: 'center' });
 
-    // Signature 2: Revisor Fiscal / Auditor
+    // Signature 2: Secretario
     const sig2X = 40 + colWidth;
     doc.line(sig2X, sigY, sig2X + colWidth - 20, sigY);
     doc.setFontSize(8.5);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(30, 41, 59);
-    doc.text('REVISORÍA FISCAL / AUDITORÍA', sig2X + (colWidth - 20) / 2, sigY + 12, { align: 'center' });
+    doc.text('SECRETARIO', sig2X + (colWidth - 20) / 2, sigY + 12, { align: 'center' });
     doc.setFontSize(7.5);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(100, 116, 139);
-    doc.text('Verificado Conforme', sig2X + (colWidth - 20) / 2, sigY + 22, { align: 'center' });
+    doc.text('Firma', sig2X + (colWidth - 20) / 2, sigY + 22, { align: 'center' });
 
-    // Signature 3: Pastor / Presidencia
+    // Signature 3: Presbítero
     const sig3X = 40 + colWidth * 2;
     doc.line(sig3X, sigY, sig3X + colWidth - 20, sigY);
     doc.setFontSize(8.5);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(30, 41, 59);
-    doc.text('PASTORADO / PRESIDENCIA', sig3X + (colWidth - 20) / 2, sigY + 12, { align: 'center' });
+    doc.text('PRESBÍTERO', sig3X + (colWidth - 20) / 2, sigY + 12, { align: 'center' });
     doc.setFontSize(7.5);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(100, 116, 139);
-    doc.text('Visto Bueno Eclesiástico', sig3X + (colWidth - 20) / 2, sigY + 22, { align: 'center' });
+    doc.text('Firma', sig3X + (colWidth - 20) / 2, sigY + 22, { align: 'center' });
   }
 
   // 6. Page Numbers & Footer on all pages
