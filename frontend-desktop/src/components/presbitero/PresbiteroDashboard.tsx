@@ -193,6 +193,9 @@ export const PresbiteroDashboard: React.FC<PresbiteroDashboardProps> = ({
               onChange={(e) => onSelectPeriodo(e.target.value)}
               className="bg-white/10 hover:bg-white/20 text-white font-black text-xs px-2.5 py-1 rounded-lg border border-white/20 focus:outline-none cursor-pointer"
             >
+              <option value="all" className="text-slate-900 bg-white">
+                📊 Histórico Total (Todos)
+              </option>
               {periodos.map((p) => (
                 <option key={p.id} value={p.id} className="text-slate-900 bg-white">
                   {p.nombre} {p.estado === 'cerrado' ? '(Cerrado)' : '(Activo)'}

@@ -835,9 +835,19 @@ export class ValoresService {
     mostrarTodos?: boolean,
   ) {
     const isAllTables = tablaId === 'all' || tablaId === 'todas' || tablaId === 'consolidado';
+    const isAllPeriods = periodoId === 'all' || periodoId === 'historico' || periodoId === 'todos';
 
-    const periodo = await this.prisma.periodo.findUnique({ where: { id: periodoId } });
-    if (!periodo) throw new NotFoundException('Periodo no encontrado');
+    let periodo: any = null;
+    if (isAllPeriods) {
+      periodo = {
+        id: 'all',
+        nombre: 'Histórico Total (Desde el primer registro)',
+        estado: EstadoPeriodo.cerrado,
+      };
+    } else {
+      periodo = await this.prisma.periodo.findUnique({ where: { id: periodoId } });
+      if (!periodo) throw new NotFoundException('Periodo no encontrado');
+    }
 
     let tabla: any = null;
     let activeChurches: any[] = [];
@@ -911,11 +921,11 @@ export class ValoresService {
 
     const churchIds = activeChurches.map((c) => c.id);
 
-    // 3. Fetch all values for these churches and period
+    // 3. Fetch all values for these churches and period (or aggregate across all periods)
     const values = await this.prisma.valor.findMany({
       where: {
         iglesia_id: { in: churchIds },
-        periodo_id: periodoId,
+        ...(isAllPeriods ? {} : { periodo_id: periodoId }),
       },
     });
 
@@ -924,10 +934,33 @@ export class ValoresService {
       where: { iglesia_id: { in: churchIds } },
     });
 
-    // Create value lookup map: churchId_fieldId -> value record
+    // Create value lookup map: churchId_fieldId -> value record (or aggregated sum when isAllPeriods)
     const valuesMap = new Map<string, any>();
-    for (const v of values) {
-      valuesMap.set(`${v.iglesia_id}_${v.campo_id}`, v);
+    if (isAllPeriods) {
+      for (const v of values) {
+        const key = `${v.iglesia_id}_${v.campo_id}`;
+        const valNum = Number(v.valor_manual ?? v.valor_calculado ?? 0);
+        const existing = valuesMap.get(key);
+        if (!existing) {
+          valuesMap.set(key, {
+            iglesia_id: v.iglesia_id,
+            campo_id: v.campo_id,
+            valor_manual: valNum,
+            valor_calculado: valNum,
+            valor_acumulado: valNum,
+            actualizado_por: v.actualizado_por,
+            actualizado_en: v.actualizado_en,
+          });
+        } else {
+          existing.valor_manual = Number(existing.valor_manual || 0) + valNum;
+          existing.valor_calculado = Number(existing.valor_calculado || 0) + valNum;
+          existing.valor_acumulado = Number(existing.valor_acumulado || 0) + valNum;
+        }
+      }
+    } else {
+      for (const v of values) {
+        valuesMap.set(`${v.iglesia_id}_${v.campo_id}`, v);
+      }
     }
 
     // Create permission lookup map: churchId_fieldId -> editable_por_iglesia
@@ -988,18 +1021,22 @@ export class ValoresService {
             ],
           },
           AND: [
-            {
-              OR: [
-                { es_temporal: false },
-                {
-                  es_temporal: true,
-                  OR: [
-                    { periodo_id: periodoId },
-                    { campos_por_periodo: { some: { periodo_id: periodoId } } },
-                  ],
-                },
-              ],
-            },
+            ...(!isAllPeriods
+              ? [
+                  {
+                    OR: [
+                      { es_temporal: false },
+                      {
+                        es_temporal: true,
+                        OR: [
+                          { periodo_id: periodoId },
+                          { campos_por_periodo: { some: { periodo_id: periodoId } } },
+                        ],
+                      },
+                    ],
+                  },
+                ]
+              : []),
           ],
         },
         include: {
@@ -1017,7 +1054,7 @@ export class ValoresService {
         return false;
       }
       // Temporal validity: permanent fields apply everywhere; temporal fields only apply in their assigned periods
-      if (f.es_temporal) {
+      if (f.es_temporal && !isAllPeriods) {
         const matchesPrimary = f.periodo_id === periodoId;
         const matchesMulti = f.campos_por_periodo?.some((p: any) => p.periodo_id === periodoId);
         if (!matchesPrimary && !matchesMulti) {
@@ -1034,17 +1071,19 @@ export class ValoresService {
     });
 
     // 4. Fetch all reports status for these churches and period
-    const informes = await this.prisma.informePeriodo.findMany({
-      where: {
-        iglesia_id: { in: churchIds },
-        periodo_id: periodoId,
-      },
-      include: {
-        enviado_por: { select: { id: true, nombre_completo: true } },
-        revisado_por: { select: { id: true, nombre_completo: true } },
-        aprobado_por: { select: { id: true, nombre_completo: true } },
-      },
-    });
+    const informes = isAllPeriods
+      ? []
+      : await this.prisma.informePeriodo.findMany({
+          where: {
+            iglesia_id: { in: churchIds },
+            periodo_id: periodoId,
+          },
+          include: {
+            enviado_por: { select: { id: true, nombre_completo: true } },
+            revisado_por: { select: { id: true, nombre_completo: true } },
+            aprobado_por: { select: { id: true, nombre_completo: true } },
+          },
+        });
     const informeMap = new Map(informes.map((inf) => [inf.iglesia_id, inf]));
 
     // 5. Construct matrix

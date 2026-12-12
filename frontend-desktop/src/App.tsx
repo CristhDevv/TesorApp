@@ -455,8 +455,11 @@ export default function App() {
   const isPresbitero = user?.rol === 'presbitero';
   const isIglesia = user?.rol === 'iglesia';
   const selectedTableObj = tablas.find((t) => t.id === selectedTablaId);
-  const selectedPeriodObj = periodos.find((p) => p.id === selectedPeriodoId);
-  const isPeriodOpen = selectedPeriodObj?.estado === 'abierto';
+  const isHistoricalAll = selectedPeriodoId === 'all';
+  const selectedPeriodObj = isHistoricalAll
+    ? { id: 'all', nombre: 'Histórico Total (Desde el primer registro)', estado: 'cerrado' as const }
+    : periodos.find((p) => p.id === selectedPeriodoId);
+  const isPeriodOpen = !isHistoricalAll && selectedPeriodObj?.estado === 'abierto';
 
   // ─── Toast Notifications ─────────────────────────────────────────────
   const triggerToast = (msg: string, type: 'success' | 'error' = 'success') => {
@@ -622,9 +625,9 @@ export default function App() {
       
       if (perRes.data?.length > 0) {
         const savedPeriodoId = localStorage.getItem('tesorapp_active_periodo_id');
-        const validSavedPeriod = perRes.data.find((p: any) => p.id === savedPeriodoId);
-        if (validSavedPeriod) {
-          setSelectedPeriodoId(validSavedPeriod.id);
+        const validSavedPeriod = savedPeriodoId === 'all' || perRes.data.some((p: any) => p.id === savedPeriodoId);
+        if (validSavedPeriod && savedPeriodoId) {
+          setSelectedPeriodoId(savedPeriodoId);
         } else if (!selectedPeriodoId) {
           const openPeriod = perRes.data.find((p: any) => p.estado === 'abierto');
           const defaultPerId = openPeriod ? openPeriod.id : perRes.data[0].id;

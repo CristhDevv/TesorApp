@@ -16,9 +16,10 @@ export class GastosService {
   ) {}
 
   async findAll(periodoId?: string, campoFondoId?: string) {
+    const isAllPeriods = periodoId === "all" || periodoId === "historico" || periodoId === "todos";
     return this.prisma.gasto.findMany({
       where: {
-        ...(periodoId ? { periodo_id: periodoId } : {}),
+        ...(periodoId && !isAllPeriods ? { periodo_id: periodoId } : {}),
         ...(campoFondoId ? { campo_fondo_id: campoFondoId } : {}),
       },
       include: {
@@ -32,18 +33,25 @@ export class GastosService {
 
   async getResumen(periodoId: string) {
     if (!periodoId) throw new BadRequestException("Se requiere periodo_id.");
+    const isAllPeriods = periodoId === "all" || periodoId === "historico" || periodoId === "todos";
 
-    const periodo = await this.prisma.periodo.findUnique({ where: { id: periodoId } });
-    if (!periodo) throw new NotFoundException("Periodo no encontrado.");
+    let priorPeriodIds: string[] = [];
+    if (isAllPeriods) {
+      const allPeriods = await this.prisma.periodo.findMany({ select: { id: true } });
+      priorPeriodIds = allPeriods.map((p) => p.id);
+    } else {
+      const periodo = await this.prisma.periodo.findUnique({ where: { id: periodoId } });
+      if (!periodo) throw new NotFoundException("Periodo no encontrado.");
 
-    // 1. Fetch all prior and current periods up to this period's end date
-    const allPriorPeriods = await this.prisma.periodo.findMany({
-      where: { fecha_fin: { lte: periodo.fecha_fin } },
-      select: { id: true },
-    });
-    const priorPeriodIds = allPriorPeriods.map((p) => p.id);
-    if (!priorPeriodIds.includes(periodoId)) {
-      priorPeriodIds.push(periodoId);
+      // 1. Fetch all prior and current periods up to this period's end date
+      const allPriorPeriods = await this.prisma.periodo.findMany({
+        where: { fecha_fin: { lte: periodo.fecha_fin } },
+        select: { id: true },
+      });
+      priorPeriodIds = allPriorPeriods.map((p) => p.id);
+      if (!priorPeriodIds.includes(periodoId)) {
+        priorPeriodIds.push(periodoId);
+      }
     }
 
     // 2. Fetch all active designated fund fields (both column funds and standalone manual funds)
@@ -70,9 +78,11 @@ export class GastosService {
     });
 
     // 2b. Fetch manual fund incomes for current period and prior periods (summing multiple deposits)
-    const currentIngresos = await this.prisma.ingresoFondo.findMany({
-      where: { periodo_id: periodoId },
-    });
+    const currentIngresos = isAllPeriods
+      ? []
+      : await this.prisma.ingresoFondo.findMany({
+          where: { periodo_id: periodoId },
+        });
     const currentIngresosMap = new Map<string, number>();
     for (const i of currentIngresos) {
       currentIngresosMap.set(
@@ -83,9 +93,11 @@ export class GastosService {
 
     // Fetch manual fund incomes up to the selected period (historical continuity)
     const allManualIngresos = await this.prisma.ingresoFondo.findMany({
-      where: {
-        OR: [{ periodo_id: { in: priorPeriodIds } }, { periodo_id: null }],
-      },
+      where: isAllPeriods
+        ? undefined
+        : {
+            OR: [{ periodo_id: { in: priorPeriodIds } }, { periodo_id: null }],
+          },
       select: { campo_fondo_id: true, monto: true, fecha: true },
       orderBy: { fecha: "desc" },
     });
@@ -99,10 +111,10 @@ export class GastosService {
       }
     }
 
-    // 3. Gastos in current period
+    // 3. Gastos in current period (or all periods when isAllPeriods)
     const periodGastos = await this.prisma.gasto.groupBy({
       by: ["campo_fondo_id"],
-      where: { periodo_id: periodoId },
+      where: isAllPeriods ? undefined : { periodo_id: periodoId },
       _sum: { monto: true },
     });
     const periodGastosMap = new Map(periodGastos.map((g) => [g.campo_fondo_id, Number(g._sum.monto ?? 0)]));
@@ -110,7 +122,7 @@ export class GastosService {
     // 4. Accumulated gastos across all periods up to current period
     const accumGastos = await this.prisma.gasto.groupBy({
       by: ["campo_fondo_id"],
-      where: { periodo_id: { in: priorPeriodIds } },
+      where: isAllPeriods ? undefined : { periodo_id: { in: priorPeriodIds } },
       _sum: { monto: true },
     });
     const accumGastosMap = new Map(accumGastos.map((g) => [g.campo_fondo_id, Number(g._sum.monto ?? 0)]));
@@ -147,7 +159,7 @@ export class GastosService {
             where: {
               campo_id: { in: fundFieldIds },
               iglesia_id: { in: activeChurchIds },
-              periodo_id: { in: priorPeriodIds },
+              ...(isAllPeriods ? {} : { periodo_id: { in: priorPeriodIds } }),
             },
             select: {
               iglesia_id: true,
@@ -169,14 +181,14 @@ export class GastosService {
       if (Number.isNaN(valNum)) continue;
 
       priorSumMap.set(v.campo_id, (priorSumMap.get(v.campo_id) || 0) + valNum);
-      if (v.periodo_id === periodoId) {
+      if (isAllPeriods || v.periodo_id === periodoId) {
         colCurrentSumMap.set(v.campo_id, (colCurrentSumMap.get(v.campo_id) || 0) + valNum);
       }
     }
 
     // 7. Map each fund field to its summary
     return camposFondo.map((f) => {
-      const manualPeriodVal = currentIngresosMap.get(f.id) || 0;
+      const manualPeriodVal = isAllPeriods ? (accumIngresosMap.get(f.id) || 0) : (currentIngresosMap.get(f.id) || 0);
       const colPeriodVal = colCurrentSumMap.get(f.id) || 0;
       const fondoPeriodo = manualPeriodVal + colPeriodVal;
 

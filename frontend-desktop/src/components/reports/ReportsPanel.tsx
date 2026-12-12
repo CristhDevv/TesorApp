@@ -643,8 +643,13 @@ export function ReportsPanel({
               <select
                 value={selectedPeriodoId}
                 onChange={(e) => setSelectedPeriodoId(e.target.value)}
-                className="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer max-w-[120px] truncate"
+                className="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer max-w-[165px] truncate"
               >
+                {user?.rol !== "iglesia" && (
+                  <option value="all" className="dark:bg-slate-800 dark:text-white">
+                    📊 Histórico Total (Todos)
+                  </option>
+                )}
                 {periodos.map((p) => (
                   <option key={p.id} value={p.id} className="dark:bg-slate-800 dark:text-white">
                     {p.nombre} {p.estado === "cerrado" ? "(cerrado)" : ""}

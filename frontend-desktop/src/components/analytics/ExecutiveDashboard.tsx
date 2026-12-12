@@ -73,7 +73,10 @@ export function ExecutiveDashboard({
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedChurchModal, setSelectedChurchModal] = useState<any | null>(null);
 
-  const currentPeriod = periodos.find((p) => p.id === selectedPeriodoId);
+  const isHistoricalAll = selectedPeriodoId === 'all';
+  const currentPeriod = isHistoricalAll
+    ? { id: 'all', nombre: 'Histórico Total (Desde el primer registro)', estado: 'cerrado' }
+    : periodos.find((p) => p.id === selectedPeriodoId);
   const rows = gridData?.filas || [];
   const columns = gridData?.columnas || [];
 
@@ -455,6 +458,7 @@ export function ExecutiveDashboard({
                   value={selectedPeriodoId}
                   onChange={(e) => onSelectPeriodo && onSelectPeriodo(e.target.value)}
                 >
+                  <option value="all">📊 Histórico Total (Desde el primer registro)</option>
                   {periodos.map((pe) => (
                     <option key={pe.id} value={pe.id}>
                       {pe.nombre} {pe.estado === 'abierto' ? '● Abierto' : '● Cerrado'}

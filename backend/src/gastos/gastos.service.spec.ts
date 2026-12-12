@@ -201,6 +201,44 @@ describe('GastosService', () => {
       expect(resumen[0].fondo_periodo).toBe(108000);
       expect(resumen[0].total_fondo).toBe(108000);
     });
+
+    it('debe soportar periodoId="all" para calcular el histórico total desde el primer registro', async () => {
+      mockPrismaService.periodo.findMany.mockResolvedValue([{ id: 'p1' }, { id: 'p2' }]);
+      mockPrismaService.campoPlantilla.findMany.mockResolvedValue([
+        {
+          id: 'f1',
+          nombre: '3%',
+          slug: 'c_3_porciento',
+          es_acumulable: true,
+          es_transito: false,
+          ente_superior_nombre: null,
+          seccion: 'Ingresos',
+          orden: 1,
+          visible_para_tesorero: true,
+          visible_para_iglesia: true,
+        },
+      ]);
+      mockPrismaService.ingresoFondo.findMany.mockResolvedValue([
+        { campo_fondo_id: 'f1', monto: 50000, fecha: new Date(2026, 0, 5) },
+      ]);
+      mockPrismaService.iglesia.findMany.mockResolvedValue([
+        { id: 'ig-1', tabla: { campos: [{ campo_id: 'f1' }] } },
+      ]);
+      mockPrismaService.gasto.groupBy
+        .mockResolvedValueOnce([{ campo_fondo_id: 'f1', _sum: { monto: 30000 } }])
+        .mockResolvedValueOnce([{ campo_fondo_id: 'f1', _sum: { monto: 30000 } }]);
+      mockPrismaService.valor.findMany.mockResolvedValue([
+        { iglesia_id: 'ig-1', campo_id: 'f1', periodo_id: 'p1', valor_manual: null, valor_calculado: 100000 },
+        { iglesia_id: 'ig-1', campo_id: 'f1', periodo_id: 'p2', valor_manual: null, valor_calculado: 200000 },
+      ]);
+
+      const resumen = await service.getResumen('all');
+
+      expect(resumen[0].fondo_periodo).toBe(350000);
+      expect(resumen[0].total_fondo).toBe(350000);
+      expect(resumen[0].gastos_periodo).toBe(30000);
+      expect(resumen[0].saldo_disponible).toBe(320000);
+    });
   });
 
   describe('create', () => {

@@ -120,8 +120,14 @@ export class ReportesService {
    * Exports period data to Excel workbook.
    */
   async exportarExcel(periodoId: string, userRol: string, userIglesiaId?: string, tablaId?: string) {
-    const periodo = await this.prisma.periodo.findUnique({ where: { id: periodoId } });
-    if (!periodo) throw new NotFoundException('Periodo no encontrado');
+    const isAllPeriods = periodoId === 'all' || periodoId === 'historico' || periodoId === 'todos';
+    let periodo: any = null;
+    if (isAllPeriods) {
+      periodo = { id: 'all', nombre: 'Histórico Total (Desde el primer registro)' };
+    } else {
+      periodo = await this.prisma.periodo.findUnique({ where: { id: periodoId } });
+      if (!periodo) throw new NotFoundException('Periodo no encontrado');
+    }
 
     const isAllTables = !tablaId || tablaId === 'all' || tablaId === 'todas' || tablaId === 'undefined' || tablaId === 'null' || tablaId.trim() === '';
 
@@ -185,18 +191,22 @@ export class ReportesService {
           ],
         },
         AND: [
-          {
-            OR: [
-              { es_temporal: false },
-              {
-                es_temporal: true,
-                OR: [
-                  { periodo_id: periodoId },
-                  { campos_por_periodo: { some: { periodo_id: periodoId } } },
-                ],
-              },
-            ],
-          },
+          ...(!isAllPeriods
+            ? [
+                {
+                  OR: [
+                    { es_temporal: false },
+                    {
+                      es_temporal: true,
+                      OR: [
+                        { periodo_id: periodoId },
+                        { campos_por_periodo: { some: { periodo_id: periodoId } } },
+                      ],
+                    },
+                  ],
+                },
+              ]
+            : []),
         ],
       },
       orderBy: [{ orden: 'asc' }, { creado_en: 'asc' }],
@@ -213,7 +223,7 @@ export class ReportesService {
       this.prisma.camposPorIglesia.findMany(),
       this.prisma.valor.findMany({
         where: {
-          periodo_id: periodoId,
+          ...(isAllPeriods ? {} : { periodo_id: periodoId }),
           iglesia_id: { in: churches.map((c) => c.id) },
         },
       }),
@@ -227,7 +237,20 @@ export class ReportesService {
       if (!valuesMapByChurch.has(v.iglesia_id)) {
         valuesMapByChurch.set(v.iglesia_id, new Map());
       }
-      valuesMapByChurch.get(v.iglesia_id)!.set(v.campo_id, v);
+      const cMap = valuesMapByChurch.get(v.iglesia_id)!;
+      if (isAllPeriods) {
+        const valNum = Number(v.valor_manual ?? v.valor_calculado ?? 0);
+        const existing = cMap.get(v.campo_id);
+        if (!existing) {
+          cMap.set(v.campo_id, { valor_manual: valNum, valor_calculado: valNum, valor_acumulado: valNum });
+        } else {
+          existing.valor_manual = Number(existing.valor_manual || 0) + valNum;
+          existing.valor_calculado = Number(existing.valor_calculado || 0) + valNum;
+          existing.valor_acumulado = Number(existing.valor_acumulado || 0) + valNum;
+        }
+      } else {
+        cMap.set(v.campo_id, v);
+      }
     }
 
     const workbook = new ExcelJS.Workbook();

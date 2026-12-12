@@ -86,8 +86,11 @@ export function TableFilterToolbar({
   filteredCount,
   totalCount,
 }: TableFilterToolbarProps) {
-  const selectedPeriod = periodos.find((p) => p.id === selectedPeriodoId);
-  const isPeriodOpen = selectedPeriod?.estado === 'abierto';
+  const isHistoricalAll = selectedPeriodoId === 'all';
+  const selectedPeriod = isHistoricalAll
+    ? { id: 'all', nombre: 'Histórico Total', estado: 'cerrado' as const }
+    : periodos.find((p) => p.id === selectedPeriodoId);
+  const isPeriodOpen = !isHistoricalAll && selectedPeriod?.estado === 'abierto';
   const selectedTable = tablas.find((t) => t.id === selectedTablaId);
 
   const [showFiltersDropdown, setShowFiltersDropdown] = useState(false);
@@ -181,11 +184,14 @@ export function TableFilterToolbar({
           </span>
           <div className="relative">
             <select
-              className="max-w-[100px] xs:max-w-[125px] sm:max-w-[155px] truncate bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded px-2 pr-6 py-1 font-bold text-slate-800 dark:text-slate-100 text-[11px] focus:outline-none focus:border-indigo-600 appearance-none cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700"
+              className="max-w-[100px] xs:max-w-[125px] sm:max-w-[175px] truncate bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded px-2 pr-6 py-1 font-bold text-slate-800 dark:text-slate-100 text-[11px] focus:outline-none focus:border-indigo-600 appearance-none cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-700"
               value={selectedPeriodoId}
               onChange={(e) => onPeriodoChange(e.target.value)}
               title="Seleccionar período contable"
             >
+              {(isTesorero || isSecretario || isPresbitero) && (
+                <option value="all">📊 Histórico Total (Todos)</option>
+              )}
               {periodos.map((pe) => (
                 <option key={pe.id} value={pe.id}>
                   {pe.nombre}
@@ -195,12 +201,16 @@ export function TableFilterToolbar({
             <ChevronDown className="w-3 h-3 absolute right-1.5 top-2 text-slate-500 pointer-events-none" />
           </div>
 
-          {/* Period badge (Abierto / Cerrado) */}
-          {selectedPeriod && (
+          {/* Period badge (Abierto / Cerrado / Histórico) */}
+          {isHistoricalAll ? (
+            <span className="px-1.5 py-0.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded text-[10px] font-bold shrink-0">
+              Histórico
+            </span>
+          ) : selectedPeriod && (
             <PeriodBadge status={selectedPeriod.estado} />
           )}
 
-          {isTesorero && selectedPeriodoId && (
+          {isTesorero && selectedPeriodoId && !isHistoricalAll && (
             <div className="flex items-center gap-1">
               {isPeriodOpen ? (
                 <button
