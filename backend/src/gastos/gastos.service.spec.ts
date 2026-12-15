@@ -239,6 +239,71 @@ describe('GastosService', () => {
       expect(resumen[0].gastos_periodo).toBe(30000);
       expect(resumen[0].saldo_disponible).toBe(320000);
     });
+
+    it('debe sumar el 10% únicamente de la tabla Campos Blancos al fondo 3% sin incluir ZONA 52', async () => {
+      mockPrismaService.periodo.findUnique.mockResolvedValue({
+        id: 'p1',
+        fecha_fin: new Date(2026, 0, 31),
+      });
+      mockPrismaService.periodo.findMany.mockResolvedValue([{ id: 'p1' }]);
+      mockPrismaService.campoPlantilla.findMany
+        .mockResolvedValueOnce([
+          {
+            id: 'f-3',
+            nombre: '3%',
+            slug: 'c_3_porciento',
+            es_acumulable: true,
+            es_transito: false,
+            ente_superior_nombre: null,
+            seccion: 'Ingresos',
+            orden: 1,
+            visible_para_tesorero: true,
+            visible_para_iglesia: true,
+          },
+        ])
+        .mockResolvedValueOnce([
+          {
+            id: 'c-10',
+            nombre: '10%',
+            slug: 'c_10_porciento',
+          },
+        ]);
+      mockPrismaService.ingresoFondo.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+      mockPrismaService.iglesia.findMany.mockResolvedValue([
+        {
+          id: 'ig-cb',
+          tabla: {
+            nombre: 'Campos Blancos',
+            campos: [{ campo_id: 'f-3' }, { campo_id: 'c-10' }],
+          },
+        },
+        {
+          id: 'ig-z52',
+          tabla: {
+            nombre: 'ZONA 52',
+            campos: [{ campo_id: 'f-3' }, { campo_id: 'c-10' }],
+          },
+        },
+      ]);
+      mockPrismaService.gasto.groupBy
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+      mockPrismaService.valor.findMany.mockResolvedValue([
+        { iglesia_id: 'ig-cb', campo_id: 'f-3', periodo_id: 'p1', valor_manual: null, valor_calculado: 100000 },
+        { iglesia_id: 'ig-cb', campo_id: 'c-10', periodo_id: 'p1', valor_manual: null, valor_calculado: 300000 },
+        { iglesia_id: 'ig-z52', campo_id: 'f-3', periodo_id: 'p1', valor_manual: null, valor_calculado: 200000 },
+        { iglesia_id: 'ig-z52', campo_id: 'c-10', periodo_id: 'p1', valor_manual: null, valor_calculado: 500000 },
+      ]);
+
+      const resumen = await service.getResumen('p1');
+
+      expect(resumen).toHaveLength(1);
+      // 100000 (3% CB) + 200000 (3% Z52) + 300000 (10% CB) = 600000; 500000 (10% Z52) must be excluded
+      expect(resumen[0].fondo_periodo).toBe(600000);
+      expect(resumen[0].total_fondo).toBe(600000);
+    });
   });
 
   describe('create', () => {

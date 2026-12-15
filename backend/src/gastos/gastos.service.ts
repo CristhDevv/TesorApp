@@ -8,6 +8,24 @@ import { PrismaService } from "../prisma/prisma.service";
 import { HistorialService } from "../historial/historial.service";
 import { EntidadAuditoria } from "@prisma/client";
 
+/**
+ * Links non-fund planilla columns from specific tables directly into a treasury fund
+ * without altering planilla formulas (e.g., Campos Blancos 10% -> 3% fund).
+ */
+const FUND_SOURCE_COLUMN_LINKS: ReadonlyArray<{
+  sourceSlug: string;
+  targetFundSlug: string;
+  tableNameFilter: string;
+  movementLabel: string;
+}> = [
+  {
+    sourceSlug: "c_10_porciento",
+    targetFundSlug: "c_3_porciento",
+    tableNameFilter: "campos blancos",
+    movementLabel: "Recaudo mensual 10% Campos Blancos",
+  },
+];
+
 @Injectable()
 export class GastosService {
   constructor(
@@ -77,7 +95,31 @@ export class GastosService {
       orderBy: [{ seccion: "asc" }, { orden: "asc" }],
     });
 
-    // 2b. Fetch manual fund incomes for current period and prior periods (summing multiple deposits)
+    // 2b. Resolve linked planilla source columns (e.g. 10% from Campos Blancos -> 3%)
+    const fundBySlug = new Map(camposFondo.map((f) => [f.slug, f]));
+    const applicableLinks = FUND_SOURCE_COLUMN_LINKS.filter((l) => fundBySlug.has(l.targetFundSlug));
+    const linkedSourceMap = new Map<string, { targetFundId: string; tableNameFilter: string }>();
+    if (applicableLinks.length > 0) {
+      const sourceFields = await this.prisma.campoPlantilla.findMany({
+        where: {
+          slug: { in: applicableLinks.map((l) => l.sourceSlug) },
+          activo: true,
+        },
+        select: { id: true, slug: true, nombre: true },
+      });
+      for (const link of applicableLinks) {
+        const targetFund = fundBySlug.get(link.targetFundSlug);
+        const sourceField = sourceFields.find((s) => s.slug === link.sourceSlug);
+        if (targetFund && sourceField && sourceField.id !== targetFund.id) {
+          linkedSourceMap.set(sourceField.id, {
+            targetFundId: targetFund.id,
+            tableNameFilter: link.tableNameFilter,
+          });
+        }
+      }
+    }
+
+    // 2c. Fetch manual fund incomes for current period and prior periods (summing multiple deposits)
     const currentIngresos = isAllPeriods
       ? []
       : await this.prisma.ingresoFondo.findMany({
@@ -134,12 +176,14 @@ export class GastosService {
         id: true,
         tabla: {
           select: {
+            nombre: true,
             campos: { select: { campo_id: true } },
           },
         },
       },
     });
     const churchAllowedFieldsMap = new Map<string, Set<string> | null>();
+    const churchTableNameMap = new Map<string, string>();
     for (const ch of activeChurches) {
       const tableCampos = ch.tabla?.campos;
       churchAllowedFieldsMap.set(
@@ -148,16 +192,18 @@ export class GastosService {
           ? new Set(tableCampos.map((ct) => ct.campo_id))
           : null,
       );
+      churchTableNameMap.set(ch.id, ch.tabla?.nombre?.trim().toLowerCase() || "");
     }
 
     // 6. Compute planilla fund totals per field without double-counting overrides or out-of-table values
     const fundFieldIds = camposFondo.map((f) => f.id);
+    const allQueryFieldIds = Array.from(new Set([...fundFieldIds, ...linkedSourceMap.keys()]));
     const activeChurchIds = activeChurches.map((c) => c.id);
     const priorValoresRecords =
-      fundFieldIds.length > 0 && activeChurchIds.length > 0
+      allQueryFieldIds.length > 0 && activeChurchIds.length > 0
         ? await this.prisma.valor.findMany({
             where: {
-              campo_id: { in: fundFieldIds },
+              campo_id: { in: allQueryFieldIds },
               iglesia_id: { in: activeChurchIds },
               ...(isAllPeriods ? {} : { periodo_id: { in: priorPeriodIds } }),
             },
@@ -180,9 +226,16 @@ export class GastosService {
       const valNum = Number(v.valor_manual ?? v.valor_calculado ?? 0);
       if (Number.isNaN(valNum)) continue;
 
-      priorSumMap.set(v.campo_id, (priorSumMap.get(v.campo_id) || 0) + valNum);
+      let targetFundId = v.campo_id;
+      const link = linkedSourceMap.get(v.campo_id);
+      if (link) {
+        if (churchTableNameMap.get(v.iglesia_id) !== link.tableNameFilter) continue;
+        targetFundId = link.targetFundId;
+      }
+
+      priorSumMap.set(targetFundId, (priorSumMap.get(targetFundId) || 0) + valNum);
       if (isAllPeriods || v.periodo_id === periodoId) {
-        colCurrentSumMap.set(v.campo_id, (colCurrentSumMap.get(v.campo_id) || 0) + valNum);
+        colCurrentSumMap.set(targetFundId, (colCurrentSumMap.get(targetFundId) || 0) + valNum);
       }
     }
 
@@ -599,6 +652,31 @@ export class GastosService {
     });
     if (!campo) throw new NotFoundException("Fondo no encontrado.");
 
+    const applicableLinks = FUND_SOURCE_COLUMN_LINKS.filter((l) => l.targetFundSlug === campo.slug);
+    const linkedSourceMap = new Map<
+      string,
+      { sourceSlug: string; tableNameFilter: string; movementLabel: string }
+    >();
+    if (applicableLinks.length > 0) {
+      const sourceFields = await this.prisma.campoPlantilla.findMany({
+        where: {
+          slug: { in: applicableLinks.map((l) => l.sourceSlug) },
+          activo: true,
+        },
+        select: { id: true, slug: true },
+      });
+      for (const link of applicableLinks) {
+        const sourceField = sourceFields.find((s) => s.slug === link.sourceSlug);
+        if (sourceField && sourceField.id !== campoFondoId) {
+          linkedSourceMap.set(sourceField.id, {
+            sourceSlug: link.sourceSlug,
+            tableNameFilter: link.tableNameFilter,
+            movementLabel: link.movementLabel,
+          });
+        }
+      }
+    }
+
     const [ingresos, gastos, activeChurches, planillaValoresRaw, periodos] = await Promise.all([
       this.prisma.ingresoFondo.findMany({
         where: { campo_fondo_id: campoFondoId },
@@ -620,13 +698,14 @@ export class GastosService {
         where: { estado: "activa" },
         select: {
           id: true,
-          tabla: { select: { campos: { select: { campo_id: true } } } },
+          tabla: { select: { nombre: true, campos: { select: { campo_id: true } } } },
         },
       }),
       this.prisma.valor.findMany({
-        where: { campo_id: campoFondoId },
+        where: { campo_id: { in: [campoFondoId, ...linkedSourceMap.keys()] } },
         select: {
           iglesia_id: true,
+          campo_id: true,
           periodo_id: true,
           valor_manual: true,
           valor_calculado: true,
@@ -640,22 +719,36 @@ export class GastosService {
     const periodoMap = new Map(periodos.map((p) => [p.id, p]));
     const activeChurchIds = new Set(activeChurches.map((c) => c.id));
     const churchAllowedFieldsMap = new Map<string, Set<string> | null>();
+    const churchTableNameMap = new Map<string, string>();
     for (const ch of activeChurches) {
       const tc = ch.tabla?.campos;
       churchAllowedFieldsMap.set(
         ch.id,
         Array.isArray(tc) && tc.length > 0 ? new Set(tc.map((x) => x.campo_id)) : null,
       );
+      churchTableNameMap.set(ch.id, ch.tabla?.nombre?.trim().toLowerCase() || "");
     }
 
     const planillaByPeriodo = new Map<string, number>();
+    const linkedBySourceAndPeriodo = new Map<string, Map<string, number>>();
     for (const v of planillaValoresRaw) {
       if (!activeChurchIds.has(v.iglesia_id)) continue;
       const allowedSet = churchAllowedFieldsMap.get(v.iglesia_id);
-      if (allowedSet && !allowedSet.has(campoFondoId)) continue;
+      if (allowedSet && !allowedSet.has(v.campo_id)) continue;
       const num = Number(v.valor_manual ?? v.valor_calculado ?? 0);
-      if (!Number.isNaN(num)) {
+      if (Number.isNaN(num)) continue;
+
+      if (v.campo_id === campoFondoId) {
         planillaByPeriodo.set(v.periodo_id, (planillaByPeriodo.get(v.periodo_id) || 0) + num);
+      } else {
+        const link = linkedSourceMap.get(v.campo_id);
+        if (!link) continue;
+        if (churchTableNameMap.get(v.iglesia_id) !== link.tableNameFilter) continue;
+        if (!linkedBySourceAndPeriodo.has(v.campo_id)) {
+          linkedBySourceAndPeriodo.set(v.campo_id, new Map());
+        }
+        const pMap = linkedBySourceAndPeriodo.get(v.campo_id)!;
+        pMap.set(v.periodo_id, (pMap.get(v.periodo_id) || 0) + num);
       }
     }
 
@@ -693,6 +786,33 @@ export class GastosService {
           creado_en: per?.fecha_inicio ? new Date(per.fecha_inicio) : new Date(),
           es_manual: false,
         });
+      }
+    }
+
+    // 1b. Linked table-scoped source column collections (e.g. 10% Campos Blancos -> 3%)
+    for (const [sourceId, pMap] of linkedBySourceAndPeriodo.entries()) {
+      const link = linkedSourceMap.get(sourceId);
+      if (!link) continue;
+      for (const [pId, montoTotal] of pMap.entries()) {
+        if (montoTotal > 0) {
+          const per = periodoMap.get(pId);
+          const fechaStr = per?.fecha_inicio
+            ? per.fecha_inicio.toISOString().split('T')[0]
+            : new Date().toISOString().split('T')[0];
+
+          items.push({
+            id: `planilla-link-${link.sourceSlug}-${pId}`,
+            tipo: 'ingreso',
+            fecha: fechaStr,
+            monto: montoTotal,
+            descripcion: `${link.movementLabel} (${per?.nombre || 'Período'})`,
+            observacion: 'Aporte del 10% de Campos Blancos integrado automáticamente al fondo',
+            periodo_nombre: per?.nombre || null,
+            creado_por_nombre: 'Planilla Contable',
+            creado_en: per?.fecha_inicio ? new Date(per.fecha_inicio) : new Date(),
+            es_manual: false,
+          });
+        }
       }
     }
 
